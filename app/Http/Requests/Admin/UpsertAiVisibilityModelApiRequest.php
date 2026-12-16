@@ -19,6 +19,7 @@ final class UpsertAiVisibilityModelApiRequest extends FormRequest
             'api_url' => ['required', 'url', 'max:500'],
             'api_key' => ['nullable', 'string', 'max:500'],
             'daily_limit' => ['nullable', 'integer', 'min:0'],
+            'search_method' => ['nullable', 'in:web_search,ai_search'],
             'max_tokens' => ['nullable', 'integer', 'min:1', 'max:1000000'],
         ];
     }

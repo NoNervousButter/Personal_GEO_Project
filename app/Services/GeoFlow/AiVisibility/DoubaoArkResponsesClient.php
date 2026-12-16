@@ -43,17 +43,21 @@ final class DoubaoArkResponsesClient
             throw new RuntimeException('豆包 Ark Responses 请求结构无效');
         }
         $startedAt = hrtime(true);
-        $response = $this->httpClientFactory
-            ->singleAttemptJsonRequest($apiKey)
-            ->post($endpoint, $payload);
+        $assistantSearch = data_get($payload, 'tools.0.type') === 'doubao_app';
+        $request = $this->httpClientFactory->singleAttemptJsonRequest($apiKey);
+        if ($assistantSearch) {
+            $request->withHeaders(['ark-beta-doubao-app' => 'true']);
+        }
+        $response = $request->post($endpoint, $payload);
         $latencyMs = (int) round((hrtime(true) - $startedAt) / 1_000_000);
 
         if (! $response->successful()) {
-            throw new RuntimeException(sprintf(
-                '豆包 Ark Responses 请求失败：HTTP %d %s',
-                $response->status(),
-                trim($response->body())
-            ));
+            $errorCode = match ($response->json('error.code')) {
+                'ModelNotOpen', 'InvalidEndpointOrModel.NotFound' => 'ai_monitor_model_not_open',
+                'ToolNotOpen', 'AccessDenied' => 'ai_monitor_search_not_open',
+                default => $response->status() === 401 ? 'ai_provider_auth_failed' : null,
+            };
+            throw new RuntimeException($errorCode ?? '豆包 Ark Responses 请求失败：HTTP '.$response->status());
         }
 
         $json = $response->json();
@@ -61,10 +65,15 @@ final class DoubaoArkResponsesClient
             throw new RuntimeException('豆包 Ark Responses 返回了非 JSON 结构');
         }
 
-        return $this->normalizer->normalizeArkResponses($json, [
+        $result = $this->normalizer->normalizeArkResponses($json, [
             'endpoint' => $endpoint,
             'payload' => $payload,
         ], $modelId, $latencyMs);
+        if ($assistantSearch && (empty($result->metadata['assistant_search_completed']) || $result->answerText === '')) {
+            throw new RuntimeException('ai_monitor_empty_response');
+        }
+
+        return $result;
     }
 
     /**
@@ -128,6 +137,16 @@ final class DoubaoArkResponsesClient
                 ],
             ],
         ];
+
+        if (($options['search_method'] ?? null) === AiVisibilityConfigurationResolver::ARK_AI_SEARCH) {
+            $payload['tools'] = [[
+                'type' => 'doubao_app',
+                'feature' => ['ai_search' => ['type' => 'enabled']],
+            ]];
+            $payload['store'] = false;
+
+            return $payload;
+        }
 
         foreach (['temperature', 'top_p', 'max_output_tokens'] as $key) {
             if (array_key_exists($key, $options)) {

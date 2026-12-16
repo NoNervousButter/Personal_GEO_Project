@@ -38,7 +38,7 @@ class AdminAiSystemConfigurationBoundaryTest extends TestCase
         $routes = collect(Route::getRoutes()->getRoutes())
             ->filter(static fn ($route): bool => str_starts_with((string) $route->getName(), 'admin.ai-source-providers.'));
 
-        $this->assertCount(10, $routes);
+        $this->assertCount(11, $routes);
         foreach ($routes as $route) {
             $this->assertContains('admin.super', $route->gatherMiddleware(), (string) $route->getName());
         }
@@ -61,6 +61,7 @@ class AdminAiSystemConfigurationBoundaryTest extends TestCase
             ['post', route('admin.ai-source-providers.model-bindings'), []],
             ['post', route('admin.ai-source-providers.model-bindings.upsert-api'), []],
             ['post', route('admin.ai-source-providers.model-bindings.test'), []],
+            ['post', route('admin.ai-source-providers.monitor-trial'), []],
         ] as [$method, $url, $payload]) {
             $this->actingAs($admin, 'admin')->{$method}($url, $payload)->assertForbidden();
         }

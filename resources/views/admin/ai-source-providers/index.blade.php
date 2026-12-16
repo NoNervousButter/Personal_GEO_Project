@@ -108,7 +108,6 @@
                 <form method="POST" action="{{ route('admin.ai-source-providers.model-bindings.upsert-api') }}" class="space-y-5 p-6">
                     @csrf
                     <input type="hidden" name="binding_type" value="ark">
-                    <input type="hidden" id="ark_config_model_id" value="{{ (int) ($arkApiConfig['id'] ?? 0) }}">
                     <div class="flex items-start justify-between gap-4">
                         <div>
                             <div class="flex items-center gap-2">
@@ -120,6 +119,23 @@
                         <span class="shrink-0 rounded-full bg-teal-100 px-2 py-1 text-xs font-semibold text-teal-800">Responses</span>
                     </div>
 
+                    <fieldset class="space-y-2">
+                        <legend class="text-sm font-semibold text-gray-900">{{ __('ai_monitor.search_method') }}</legend>
+                        <div class="grid gap-2 sm:grid-cols-2">
+                            @foreach (['web_search', 'ai_search'] as $method)
+                                <label class="flex cursor-pointer items-center gap-2 rounded-md border border-gray-200 p-3 text-sm has-[:checked]:border-teal-500">
+                                    <input type="radio" name="search_method" value="{{ $method }}" @checked(old('search_method', $monitorSearchMethod) === $method)>
+                                    {{ __('ai_monitor.methods.'.$method) }}
+                                </label>
+                            @endforeach
+                        </div>
+                        <p class="text-xs text-gray-600">{{ __('ai_monitor.current_method', ['method' => __('ai_monitor.methods.'.$monitorSearchMethod)]) }}</p>
+                    </fieldset>
+                    @if ((int) $arkApiConfig['id'] > 0)
+                        <p class="text-xs text-teal-700">{{ __('ai_monitor.key_configured') }} · {{ $arkApiConfig['model_id'] }}</p>
+                    @endif
+                    <details class="space-y-4 rounded-md border border-gray-200 p-3" @if ((int) $arkApiConfig['id'] === 0 || $errors->any()) open @endif>
+                        <summary class="gf-disclosure cursor-pointer text-sm font-semibold">{{ __('ai_monitor.advanced') }}</summary>
                     <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
                         <div>
                             <label for="ark_api_name" class="block text-sm font-medium text-gray-700">{{ __('admin.ai_source_providers.field_name') }}</label>
@@ -152,16 +168,35 @@
                         </div>
                     </div>
 
+                    </details>
+                    <label class="block space-y-1 text-sm">
+                        <span>{{ __('ai_monitor.trial_prompt') }}</span>
+                        <input id="ark-monitor-trial-query" maxlength="100" value="{{ __('ai_monitor.example_prompt') }}" class="block w-full rounded-md border-gray-300 text-sm">
+                    </label>
+                    <p class="text-xs text-gray-600">
+                        {{ __('ai_monitor.trial_cost') }}
+                        <a class="font-medium text-teal-700 underline" href="https://docs.volcengine.com/docs/ark/doubao-assistant-pricing?lang=zh" target="_blank" rel="noopener noreferrer">{{ __('ai_monitor.pricing') }}</a>
+                    </p>
                     <div class="flex flex-wrap justify-end gap-3">
-                        <button type="button" data-model-test data-model-input="ark_config_model_id" data-result-target="ark-config-test-result" data-binding-type="ark" data-empty-message="{{ __('admin.ai_source_providers.save_api_before_test') }}" data-connection-test-button disabled aria-disabled="true" class="min-h-10 rounded-lg border border-teal-200 bg-white px-4 py-2 text-sm font-medium text-teal-700 transition-[color,background-color,opacity,transform] duration-150 hover:bg-teal-50 active:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-white disabled:active:scale-100">
-                            {{ __('admin.ai_source_providers.structured_test') }}
+                        <button type="button" data-monitor-trial
+                            data-test-url="{{ route('admin.ai-source-providers.monitor-trial') }}"
+                            data-testing-label="{{ __('ai_monitor.trial_running') }}"
+                            data-success-label="{{ __('ai_monitor.trial_done') }}"
+                            data-search-methods='@json(__('ai_monitor.methods'))'
+                            data-connection-test-button disabled aria-disabled="true" class="min-h-10 rounded-lg border border-teal-200 bg-white px-4 py-2 text-sm font-medium text-teal-700 disabled:opacity-50">
+                            {{ __('ai_monitor.trial') }}
                         </button>
                         <button type="submit" class="rounded-md border border-transparent bg-teal-600 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-teal-700">
                             {{ __('admin.ai_source_providers.save_api_config') }}
                         </button>
                     </div>
                     <div id="ark-config-test-result" class="text-xs" data-connection-test-result role="status" aria-live="polite" aria-atomic="true"></div>
+                    <details id="ark-monitor-trial-detail" class="rounded-md border border-gray-200 p-3" hidden>
+                        <summary class="gf-disclosure cursor-pointer text-sm font-semibold">{{ __('ai_monitor.answer') }}</summary>
+                        <p class="mt-3 whitespace-pre-wrap break-words text-sm" data-answer></p>
+                    </details>
                 </form>
+
             </div>
         </div>
 

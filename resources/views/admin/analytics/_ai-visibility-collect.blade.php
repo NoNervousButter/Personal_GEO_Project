@@ -10,8 +10,14 @@
     @if ($aiVisibilityLibraries->isEmpty())
         <p class="mt-3 rounded-md bg-gray-50 px-4 py-3 text-sm text-gray-600">{{ __('admin.analytics.ai_visibility.collect.empty_library') }}</p>
     @else
-        <form method="POST" action="{{ route('admin.analytics.ai-visibility.collect') }}" class="mt-4 space-y-4">
+        <form method="POST" action="{{ route('admin.analytics.ai-visibility.collect', request()->only('project_id')) }}" class="mt-4 space-y-4">
             @csrf
+            <div class="flex flex-wrap gap-x-3 text-sm text-gray-700">
+                <span>{{ __('ai_monitor.project', ['name' => $projectScope->selectedProject?->name ?: __('ai_monitor.all_projects')]) }}</span>
+                @if ($monitorModel)
+                    <span>{{ __('ai_monitor.methods.'.$monitorSearchMethod) }} · {{ $monitorModel->model_id }}</span>
+                @endif
+            </div>
             <div class="grid grid-cols-1 gap-3 lg:grid-cols-2">
                 @foreach ($aiVisibilityLibraries as $library)
                     @php

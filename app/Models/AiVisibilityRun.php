@@ -43,6 +43,7 @@ class AiVisibilityRun extends Model
         'ai_model_id',
         'ai_source_provider_id',
         'model_id',
+        'search_method',
         'status',
         'answer_text',
         'locale',

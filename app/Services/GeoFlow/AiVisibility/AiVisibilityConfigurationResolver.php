@@ -11,6 +11,24 @@ use Illuminate\Support\Facades\Schema;
 
 final class AiVisibilityConfigurationResolver
 {
+    public const ARK_SEARCH_METHOD_SETTING_KEY = 'ai_visibility_ark_search_method';
+
+    public const ARK_WEB_SEARCH = 'web_search';
+
+    public const ARK_AI_SEARCH = 'ai_search';
+
+    public function arkSearchMethod(): string
+    {
+        return $this->configuredArkSearchMethod() ?? self::ARK_WEB_SEARCH;
+    }
+
+    public function configuredArkSearchMethod(): ?string
+    {
+        $method = SiteSetting::query()->where('setting_key', self::ARK_SEARCH_METHOD_SETTING_KEY)->value('setting_value');
+
+        return in_array($method, [self::ARK_WEB_SEARCH, self::ARK_AI_SEARCH], true) ? $method : null;
+    }
+
     public const ARK_MODEL_SETTING_KEY = 'ai_visibility_ark_model_id';
 
     public const DEEPSEEK_MODEL_SETTING_KEY = 'ai_visibility_deepseek_analysis_model_id';

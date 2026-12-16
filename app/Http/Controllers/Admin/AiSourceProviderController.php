@@ -25,7 +25,9 @@ use App\Services\Admin\GovernanceAiModelUsageSessionFactory;
 use App\Services\AiWorkspace\AiWorkspaceModelCapabilityProbe;
 use App\Services\GeoFlow\AiUsageQuotaService;
 use App\Services\GeoFlow\AiUsageReservation;
+use App\Services\GeoFlow\AiVisibility\AiProviderEndpointPolicy;
 use App\Services\GeoFlow\AiVisibility\AiVisibilityConfigurationResolver;
+use App\Services\GeoFlow\AiVisibility\DoubaoArkResponsesClient;
 use App\Services\GeoFlow\AiVisibility\DoubaoSearchCustomClient;
 use App\Services\Outbound\SafeOutboundHttpClient;
 use App\Support\AdminWeb;
@@ -75,6 +77,7 @@ class AiSourceProviderController extends Controller
             'deepSeekModels' => $this->sourceProviderService->modelOptions($actor, 'deepseek'),
             'arkModelId' => $arkModelId,
             'deepSeekModelId' => $deepSeekModelId,
+            'monitorSearchMethod' => $this->configuration->arkSearchMethod(),
             'arkApiConfig' => $this->loadModelApiConfig($actor, $arkModelId, 'ark'),
             'deepSeekApiConfig' => $this->loadModelApiConfig($actor, $deepSeekModelId, 'deepseek'),
             'stats' => $this->loadStats(),
@@ -210,6 +213,100 @@ class AiSourceProviderController extends Controller
             }
 
             return $this->safeTestFailure($this->safeErrorCode($exception));
+        }
+    }
+
+    public function trialMonitor(
+        UpsertAiVisibilityModelApiRequest $request,
+        DoubaoArkResponsesClient $client,
+        AiProviderEndpointPolicy $endpointPolicy,
+    ): JsonResponse {
+        $data = $request->validated();
+        $request->validate(['query' => ['required', 'string', 'max:100']]);
+        abort_unless($data['binding_type'] === 'ark', 422);
+        $actor = $this->sourceProviderService->activeSuperAdmin($this->actor($request));
+        $modelId = $this->configuredModelIdForActor($actor, self::ARK_MODEL_SETTING_KEY, 'ark');
+        $apiUrl = $data['api_url'];
+        $apiKey = trim((string) ($data['api_key'] ?? ''));
+        if (! $endpointPolicy->acceptsModelApi('ark', $apiUrl)) {
+            throw ValidationException::withMessages(['api_url' => __('ai_monitor.errors.invalid_endpoint')]);
+        }
+
+        $reservation = null;
+        $usageSession = null;
+        $outbound = false;
+        try {
+            if ($modelId > 0) {
+                $snapshot = $this->modelTestPreparation->prepareSystemBinding($actor, $modelId, 'ark');
+                $reservation = $snapshot->reservation;
+                if ($reservation === null) {
+                    return $this->safeTestFailure('ai_model_quota_exhausted', __('ai_monitor.errors.ai_model_quota_exhausted'));
+                }
+                if ($apiKey === '' && ! $endpointPolicy->sameOrigin($snapshot->apiUrl, $apiUrl)) {
+                    return $this->safeTestFailure('ai_provider_auth_failed', __('ai_monitor.errors.ai_provider_auth_failed'));
+                }
+                $apiKey = $apiKey !== '' ? $apiKey : $snapshot->apiKey();
+                $usageSession = $this->usageSessions->create($snapshot);
+            }
+            if ($apiKey === '') {
+                return $this->safeTestFailure('ai_provider_auth_failed', __('ai_monitor.errors.ai_provider_auth_failed'));
+            }
+
+            $model = isset($snapshot) ? $snapshot->modelForWorkspaceProbe() : new AiModel;
+            $model->setRawAttributes(array_replace($model->getAttributes(), [
+                'model_id' => $data['model_id'],
+                'api_url' => $apiUrl,
+                'api_key' => $this->apiKeyCrypto->encrypt($apiKey),
+            ]), true);
+            $method = $data['search_method'] ?? AiVisibilityConfigurationResolver::ARK_WEB_SEARCH;
+            $query = (string) $request->input('query');
+            $options = ['search_method' => $method];
+            $prepared = $client->prepareRequest($model, $query, $options);
+            if (isset($snapshot)) {
+                $usageSession->begin($snapshot->modelForWorkspaceProbe(), 'monitor.p1', $prepared->digestPayload);
+            }
+            $outbound = true;
+            $result = $client->answerWithWebSearch($model, $query, $options, $prepared);
+            if ($result->answerText === '') {
+                throw new \RuntimeException('ai_monitor_empty_response');
+            }
+            $usageSession?->retainUsage('monitor.p1', $result->usage);
+
+            if (isset($snapshot)) {
+                if (! $this->modelTestPreparation->revalidateAfterOutbound($snapshot)) {
+                    throw new AuthorizationException('ai_config_access_revoked');
+                }
+            } else {
+                $this->sourceProviderService->activeSuperAdmin($actor);
+            }
+            $usageSession?->succeededPending();
+
+            return response()->json([
+                'success' => true,
+                'search_method' => $method,
+                'answer' => $result->answerText,
+                'source_count' => count($result->sources),
+            ]);
+        } catch (AuthorizationException|AiModelAccessException $exception) {
+            $usageSession?->revokedPending();
+
+            return $this->safeTestFailure('ai_config_access_revoked', __('ai_monitor.errors.ai_config_access_revoked'));
+        } catch (Throwable $exception) {
+            $code = in_array($exception->getMessage(), [
+                'ai_monitor_model_not_open', 'ai_monitor_search_not_open', 'ai_monitor_empty_response', 'ai_provider_auth_failed',
+            ], true) ? $exception->getMessage() : (str_contains(strtolower($exception->getMessage()), 'timed out')
+                ? 'ai_monitor_timeout' : 'ai_provider_request_failed');
+            $usageSession?->failed('monitor.p1', $code);
+
+            return $this->safeTestFailure($code, __('ai_monitor.errors.'.$code));
+        } finally {
+            if ($reservation !== null) {
+                if ($outbound) {
+                    $this->usageQuota->recordModelOutboundAttempt($reservation);
+                } else {
+                    $this->usageQuota->releaseModel($reservation);
+                }
+            }
         }
     }
 

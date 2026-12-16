@@ -108,6 +108,46 @@ export function initializeAiSourceProvidersIndex(root) {
         });
         enableInitializedButton(button);
     });
+
+    root.querySelectorAll('[data-monitor-trial]').forEach((button) => {
+        const query = ownerDocument.getElementById('ark-monitor-trial-query');
+        const status = ownerDocument.getElementById('ark-config-test-result');
+        const detail = ownerDocument.getElementById('ark-monitor-trial-detail');
+        const answer = detail?.querySelector('[data-answer]');
+        if (!button.dataset.testUrl || !button.form || !query || !status || !answer) {
+            throw new Error('Monitor trial markup is incomplete.');
+        }
+        const methods = JSON.parse(button.dataset.searchMethods || '{}');
+        button.addEventListener('click', async () => {
+            const payload = new FormData(button.form);
+            payload.set('query', query.value);
+            button.disabled = true;
+            detail.hidden = true;
+            answer.textContent = '';
+            status.textContent = button.dataset.testingLabel || '';
+            try {
+                const response = await fetch(button.dataset.testUrl, {
+                    method: 'POST',
+                    body: payload,
+                    headers: { Accept: 'application/json' },
+                });
+                const result = await response.json();
+                if (response.ok && result.success) {
+                    status.textContent = (button.dataset.successLabel || '').replace(':method', methods[result.search_method] || '');
+                    answer.textContent = result.answer;
+                    detail.hidden = false;
+                    detail.open = true;
+                } else {
+                    status.textContent = result.message || root.dataset.testNetworkError || '';
+                }
+            } catch {
+                status.textContent = root.dataset.testNetworkError || '';
+            } finally {
+                button.disabled = false;
+            }
+        });
+        enableInitializedButton(button);
+    });
 }
 
 if (typeof document !== 'undefined') {

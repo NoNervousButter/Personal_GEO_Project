@@ -773,6 +773,8 @@ Route::prefix($adminPrefix)->name('admin.')->middleware(['admin.locale'])->group
                     Route::post('{providerId}/delete', [AiSourceProviderController::class, 'destroy'])->name('delete');
                     Route::post('model-bindings', [AiSourceProviderController::class, 'updateModelBindings'])->name('model-bindings');
                     Route::post('model-bindings/upsert-api', [AiSourceProviderController::class, 'upsertModelApi'])->name('model-bindings.upsert-api');
+                    Route::post('monitor-trial', [AiSourceProviderController::class, 'trialMonitor'])
+                        ->middleware('throttle:admin-sensitive')->name('monitor-trial');
                     Route::post('model-bindings/test', [AiSourceProviderController::class, 'testModelBinding'])
                         ->middleware('throttle:admin-sensitive')
                         ->name('model-bindings.test');

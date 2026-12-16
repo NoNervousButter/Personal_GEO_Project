@@ -26,6 +26,7 @@ final readonly class AiVisibilityModelExecutionGuard
         $settingKey = $this->settingKey($bindingType);
         $current = AiModel::query()->find((int) $model->getKey());
         if (! $current instanceof AiModel
+            || ($run->model_id !== null && (string) $current->model_id !== (string) $run->model_id)
             || ! $this->configuration->isCallableSystemModel($identity, $current, $bindingType)
             || (int) SiteSetting::query()->where('setting_key', $settingKey)->value('setting_value') !== (int) $current->id
             || ! $this->hasUsableCredential($current)) {

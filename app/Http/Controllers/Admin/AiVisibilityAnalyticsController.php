@@ -5,7 +5,6 @@ namespace App\Http\Controllers\Admin;
 use App\Data\Admin\ProjectScope;
 use App\Data\Ai\SystemAiIdentity;
 use App\Http\Controllers\Controller;
-use App\Jobs\CollectAiVisibilityKeywordJob;
 use App\Jobs\DetectAiVisibilityCompetitorsJob;
 use App\Models\Admin;
 use App\Models\AiVisibilityCompetitor;
@@ -21,11 +20,13 @@ use App\Services\Admin\Analytics\AiVisibilityCompetitorDetectionService;
 use App\Services\Admin\Analytics\AiVisibilityCompetitorReportService;
 use App\Services\Admin\ProjectContextResolver;
 use App\Services\Admin\ProjectScopedQueryService;
+use App\Services\GeoFlow\AiVisibility\AiVisibilityCollectionService;
 use App\Services\GeoFlow\AiVisibility\AiVisibilityConfigurationResolver;
 use App\Services\GeoFlow\AiVisibility\AiVisibilityKeywordNormalizer;
 use App\Services\GeoFlow\AiVisibility\AiVisibilityService;
 use App\Services\GeoFlow\AiVisibility\AiVisibilitySourceData;
 use App\Support\AdminWeb;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Arr;
@@ -119,9 +120,8 @@ class AiVisibilityAnalyticsController extends Controller
         return redirect()->route('admin.analytics.ai-visibility', ['ai_run' => $run->id])->with('message', '已归类');
     }
 
-    private function selectedRun(Request $request, ProjectScope $projectScope, ProjectScopedQueryService $scopedQuery): ?AiVisibilityRun
+    private function selectedRun(int $id, ProjectScope $projectScope, ProjectScopedQueryService $scopedQuery): ?AiVisibilityRun
     {
-        $id = (int) $request->query('ai_run', 0);
         if ($id <= 0) {
             return null;
         }
@@ -155,6 +155,28 @@ class AiVisibilityAnalyticsController extends Controller
         $competitorsQuery = AiVisibilityCompetitor::query()->select('id', 'name', 'aliases', 'is_active', 'source');
         $scopedQuery->applyAiVisibilityScope($competitorsQuery, $projectScope, 'ai_visibility_competitors');
 
+        $selectedRun = $this->selectedRun((int) $request->query('ai_run', 0), $projectScope, $scopedQuery);
+        $historyMethod = $request->query('ai_search_method');
+        $configuredSearchMethod = $admin->isSuperAdmin() ? $this->configuration->configuredArkSearchMethod() : null;
+        $history = AiVisibilityRun::query()
+            ->select(['id', 'keyword', 'provider_type', 'model_id', 'search_method', 'status', 'created_at'])
+            ->whereIn('provider_type', AiVisibilityRun::SAMPLE_PROVIDERS)
+            ->whereBetween('created_at', [$filter->start(), $filter->end()])
+            ->when($filter->keyword !== '', fn ($query) => $query->where('keyword', $filter->keyword))
+            ->when($filter->provider !== 'all', fn ($query) => $query->where('provider_type', $filter->provider))
+            ->when($filter->topicId > 0, fn ($query) => $query->where('ai_visibility_topic_id', $filter->topicId));
+        $scopedQuery->applyAiVisibilityScope($history, $projectScope, 'ai_visibility_runs');
+        $this->filterBySearchMethod($history, $historyMethod);
+
+        $analysis = null;
+        if ($selectedRun instanceof AiVisibilityRun) {
+            $analysisQuery = AiVisibilityRun::query()
+                ->where('parent_run_id', $selectedRun->id)
+                ->where('provider_type', AiVisibilityRun::PROVIDER_COMPETITOR_DETECTION);
+            $scopedQuery->applyAiVisibilityScope($analysisQuery, $projectScope, 'ai_visibility_runs');
+            $analysis = $analysisQuery->latest('id')->first();
+        }
+
         return view('admin.analytics.ai-visibility', [
             'pageTitle' => __('admin.analytics.pages.ai_visibility.title'),
             'activeMenu' => 'analytics',
@@ -173,9 +195,17 @@ class AiVisibilityAnalyticsController extends Controller
                     AiVisibilityRun::PROVIDER_DEEPSEEK_ANALYSIS,
                 ],
             ],
-            'selectedRun' => $this->selectedRun($request, $projectScope, $scopedQuery),
+            'selectedRun' => $selectedRun,
+            'monitorHistory' => $history->latest('id')->simplePaginate(10, pageName: 'history_page')
+                ->withQueryString()->fragment('ai-monitor-history'),
+            'monitorAnalysis' => $analysis,
+            'monitorHistoryMethod' => $historyMethod,
+            'monitorModel' => $admin->isSuperAdmin()
+                ? app(AiVisibilityCollectionService::class)->arkForCollection(SystemAiIdentity::forVisibilityCollection())
+                : null,
+            'monitorSearchMethod' => $configuredSearchMethod ?? AiVisibilityConfigurationResolver::ARK_WEB_SEARCH,
             'aiVisibilityOverview' => $this->analytics->overview($filter),
-            'keywordLibraries' => $admin->isClient() ? collect() : $this->keywordLibraries(),
+            'keywordLibraries' => $admin->isClient() ? collect() : $this->keywordLibraries($projectScope, $scopedQuery, $configuredSearchMethod),
             'competitorReport' => Schema::hasTable('ai_visibility_competitors') && $projectScope->isUnrestrictedAll
                 ? $this->competitorReport->stats(30)
                 : null,
@@ -191,14 +221,24 @@ class AiVisibilityAnalyticsController extends Controller
     /**
      * 从关键词库勾选关键词，派发后台队列批量采集。
      */
-    public function collect(Request $request): RedirectResponse
+    public function collect(Request $request, AiVisibilityCollectionService $collection): RedirectResponse
     {
         $data = $request->validate([
-            'keyword_ids' => ['required', 'array', 'min:1', 'max:50'],
+            'keyword_ids' => ['required_without:retry_run_id', 'prohibits:retry_run_id', 'array', 'min:1', 'max:50'],
             'keyword_ids.*' => ['integer'],
+            'retry_run_id' => ['nullable', 'integer', 'min:1'],
         ]);
 
-        $keywords = collect(Arr::wrap($data['keyword_ids']))
+        $scope = app(ProjectContextResolver::class)->resolveScope($request->user('admin'), $request);
+        $retry = null;
+        if (isset($data['retry_run_id'])) {
+            $retry = $this->selectedRun(
+                (int) $data['retry_run_id'], $scope, app(ProjectScopedQueryService::class),
+            );
+            abort_unless($retry?->status === AiVisibilityRun::STATUS_FAILED
+                && $retry->provider_type === AiVisibilityRun::PROVIDER_DOUBAO_ARK_RESPONSES, 404);
+        }
+        $keywords = collect(Arr::wrap($data['keyword_ids'] ?? []))
             ->map(static fn ($id): string => trim((string) $id))
             ->filter(static fn (string $id): bool => preg_match('/^\d+$/', $id) === 1)
             ->values();
@@ -211,18 +251,32 @@ class AiVisibilityAnalyticsController extends Controller
             ->unique()
             ->values();
 
+        if ($retry !== null) {
+            $keywords = collect([$retry->keyword]);
+        }
         if ($keywords->isEmpty()) {
             return back()->withErrors(__('admin.analytics.ai_visibility.collect.empty'));
         }
 
-        foreach ($keywords as $keyword) {
-            CollectAiVisibilityKeywordJob::dispatch($keyword);
+        $projectId = $retry !== null ? $retry->project_id : $scope->selectedProject?->id;
+        $identity = SystemAiIdentity::forVisibilityCollection();
+        $model = $retry === null
+            ? $collection->arkForCollection($identity)
+            : $this->configuration->arkModel($identity);
+        $method = $retry === null
+            ? $this->configuration->configuredArkSearchMethod()
+            : ($retry->search_method ?? AiVisibilityConfigurationResolver::ARK_WEB_SEARCH);
+        if ($method !== null && $model === null) {
+            throw ValidationException::withMessages(['keyword_ids' => __('ai_monitor.errors.ai_model_unavailable')]);
         }
 
-        return back()->with(
-            'message',
-            __('admin.analytics.ai_visibility.collect.queued', ['count' => $keywords->count()]),
-        );
+        $queued = $keywords->filter(fn (string $keyword): bool => $collection->queue(
+            $identity, $keyword, $projectId, $model, $method ?? AiVisibilityConfigurationResolver::ARK_WEB_SEARCH,
+        ))->count();
+
+        return back()->with('message', $queued > 0
+            ? __('admin.analytics.ai_visibility.collect.queued', ['count' => $queued])
+            : __('ai_monitor.already_queued'));
     }
 
     public function storeCompetitor(Request $request): RedirectResponse
@@ -296,7 +350,7 @@ class AiVisibilityAnalyticsController extends Controller
     /**
      * @return Collection<int, array{id: int, name: string, keywords: list<array{id: int, keyword: string, recently_sampled: bool}>}>
      */
-    private function keywordLibraries(): Collection
+    private function keywordLibraries(ProjectScope $scope, ProjectScopedQueryService $scopedQuery, ?string $method): Collection
     {
         if (! Schema::hasTable('keyword_libraries') || ! Schema::hasTable('keywords')) {
             return collect();
@@ -304,7 +358,7 @@ class AiVisibilityAnalyticsController extends Controller
 
         $keywords = Keyword::query()->where('keyword', '!=', '')->orderBy('id')->limit(1000)
             ->get(['id', 'library_id', 'keyword'])->groupBy('library_id');
-        $sampled = $this->recentlySampledKeywords();
+        $sampled = $this->recentlySampledKeywords($scope, $scopedQuery, $method);
 
         return KeywordLibrary::query()->whereIn('id', $keywords->keys())->orderBy('id')
             ->get(['id', 'name'])
@@ -329,20 +383,22 @@ class AiVisibilityAnalyticsController extends Controller
      *
      * @return array<string, true>
      */
-    private function recentlySampledKeywords(): array
+    private function recentlySampledKeywords(ProjectScope $scope, ProjectScopedQueryService $scopedQuery, ?string $method): array
     {
         if (! Schema::hasTable('ai_visibility_runs')) {
             return [];
         }
 
         $since = now()->subDays(7);
-        $runs = AiVisibilityRun::query()
+        $query = AiVisibilityRun::query()
             ->whereIn('provider_type', AiVisibilityRun::SAMPLE_PROVIDERS)
             ->whereNotNull('keyword')
             ->where('keyword', '!=', '')
             ->where('status', AiVisibilityRun::STATUS_COMPLETED)
-            ->where('completed_at', '>=', $since)
-            ->distinct()->pluck('keyword');
+            ->where('completed_at', '>=', $since);
+        $scopedQuery->applyAiVisibilityScope($query, $scope, 'ai_visibility_runs');
+        $this->filterBySearchMethod($query, $method);
+        $runs = $query->distinct()->pluck('keyword');
 
         $sampled = [];
         foreach ($runs as $keyword) {
@@ -353,5 +409,15 @@ class AiVisibilityAnalyticsController extends Controller
         }
 
         return $sampled;
+    }
+
+    private function filterBySearchMethod(Builder $query, mixed $method): void
+    {
+        if ($method === AiVisibilityConfigurationResolver::ARK_AI_SEARCH) {
+            $query->where('search_method', $method);
+        } elseif ($method === AiVisibilityConfigurationResolver::ARK_WEB_SEARCH) {
+            $query->where('provider_type', AiVisibilityRun::PROVIDER_DOUBAO_ARK_RESPONSES)
+                ->where(fn (Builder $ark) => $ark->whereNull('search_method')->orWhere('search_method', $method));
+        }
     }
 }

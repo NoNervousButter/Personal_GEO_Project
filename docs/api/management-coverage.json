@@ -1,7 +1,7 @@
 {
     "schema_version": 1,
     "support_stage": "remote-management-preview",
-    "admin_route_count": 452,
+    "admin_route_count": 453,
     "legacy_cli_operations": [
         {
             "name": "article.ai-optimization-apply",
@@ -1131,6 +1131,15 @@
             "uri": "geo_admin/ai-source-providers/model-bindings",
             "name": "admin.ai-source-providers.model-bindings",
             "action": "App\\Http\\Controllers\\Admin\\AiSourceProviderController@updateModelBindings",
+            "remote_coverage": "pending_domain_mapping"
+        },
+        {
+            "methods": [
+                "POST"
+            ],
+            "uri": "geo_admin/ai-source-providers/monitor-trial",
+            "name": "admin.ai-source-providers.monitor-trial",
+            "action": "App\\Http\\Controllers\\Admin\\AiSourceProviderController@trialMonitor",
             "remote_coverage": "pending_domain_mapping"
         },
         {

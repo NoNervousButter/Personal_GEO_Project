@@ -33,21 +33,44 @@ final class AiVisibilityService
         private readonly AiModelInvocationLock $invocationLocks,
     ) {}
 
+    public function prepareQueuedArkRun(AiModel $model, string $keyword, ?int $projectId, string $method): AiVisibilityRun
+    {
+        $keyword = $this->normalizeKeyword($keyword);
+
+        return $this->createRun([
+            'project_id' => $projectId,
+            'keyword' => $keyword,
+            'prompt' => $method === AiVisibilityConfigurationResolver::ARK_AI_SEARCH ? $keyword : $this->resolvePrompt($keyword, null),
+            'provider_type' => AiVisibilityRun::PROVIDER_DOUBAO_ARK_RESPONSES,
+            'provider_key' => 'doubao_ark',
+            'ai_model_id' => (int) $model->id,
+            'model_id' => (string) $model->model_id,
+            'search_method' => $method,
+            'status' => AiVisibilityRun::STATUS_QUEUED,
+            'started_at' => null,
+        ]);
+    }
+
     /**
      * @param  array<string,mixed>  $options
      */
-    public function runDoubaoArkResponses(SystemAiIdentity $identity, AiModel $model, string $keyword, ?string $prompt = null, array $options = []): AiVisibilityRun
+    public function runDoubaoArkResponses(SystemAiIdentity $identity, AiModel $model, string $keyword, ?string $prompt = null, array $options = [], ?AiVisibilityRun $queuedRun = null): AiVisibilityRun
     {
         $identity->assertCanCollectVisibility();
         $keyword = $this->normalizeKeyword($keyword);
-        $prompt = $this->resolvePrompt($keyword, $prompt);
-        $run = $this->createRun([
+        $method = $options['search_method'] ?? AiVisibilityConfigurationResolver::ARK_WEB_SEARCH;
+        $prompt = $queuedRun?->prompt ?? ($method === AiVisibilityConfigurationResolver::ARK_AI_SEARCH
+            ? $keyword
+            : $this->resolvePrompt($keyword, $prompt));
+        $run = $queuedRun ?? $this->createRun([
+            'project_id' => $options['project_id'] ?? null,
             'keyword' => $keyword,
             'prompt' => $prompt,
             'provider_type' => AiVisibilityRun::PROVIDER_DOUBAO_ARK_RESPONSES,
             'provider_key' => 'doubao_ark',
             'ai_model_id' => (int) $model->id,
             'model_id' => (string) ($model->model_id ?? ''),
+            'search_method' => $method,
             'locale' => (string) ($options['locale'] ?? 'zh_CN'),
         ]);
 
@@ -74,6 +97,7 @@ final class AiVisibilityService
         $keyword = $this->normalizeKeyword($keyword);
         $run = $this->createRun([
             'keyword' => $keyword,
+            'project_id' => $options['project_id'] ?? null,
             'prompt' => (string) ($options['prompt'] ?? $keyword),
             'provider_type' => AiVisibilityRun::PROVIDER_DOUBAO_SEARCH_CUSTOM,
             'provider_key' => (string) ($provider->provider_key ?? AiSourceProvider::PROVIDER_DOUBAO_SEARCH_CUSTOM),
@@ -120,6 +144,7 @@ final class AiVisibilityService
         $run = $this->createRun([
             'keyword' => $keyword,
             'prompt' => $prompt,
+            'project_id' => $options['project_id'] ?? null,
             'provider_type' => AiVisibilityRun::PROVIDER_DEEPSEEK_ANALYSIS,
             'provider_key' => 'deepseek',
             'ai_model_id' => (int) $model->id,
@@ -180,6 +205,7 @@ final class AiVisibilityService
         $run = $this->createRun([
             'uuid' => $executionUuid,
             'parent_run_id' => $source->id,
+            'project_id' => $source->project_id,
             'keyword' => $source->keyword,
             'prompt' => $prompt,
             'provider_type' => AiVisibilityRun::PROVIDER_COMPETITOR_DETECTION,
@@ -246,10 +272,13 @@ final class AiVisibilityService
         $isSample = in_array($attributes['provider_type'], AiVisibilityRun::SAMPLE_PROVIDERS, true);
         $keywordHash = $isSample ? AiVisibilityKeywordNormalizer::hash($keyword) : null;
         $attributes['keyword_hash'] = $keywordHash;
+        $projectId = $attributes['project_id'] ?? null;
         $attributes['ai_visibility_topic_id'] = ! $isSample ? null : ($topic?->id
             ?? ($keywordHash === AiVisibilityKeywordNormalizer::hash('')
                 ? null
-                : AiVisibilityTopicKeyword::query()->where('keyword_hash', $keywordHash)->value('ai_visibility_topic_id')));
+                : AiVisibilityTopicKeyword::query()->where('keyword_hash', $keywordHash)
+                    ->when($projectId !== null, fn ($query) => $query->whereHas('topic', fn ($topics) => $topics->where('project_id', $projectId)))
+                    ->value('ai_visibility_topic_id')));
 
         return AiVisibilityRun::query()->create(array_replace([
             'status' => AiVisibilityRun::STATUS_RUNNING,
@@ -440,8 +469,15 @@ final class AiVisibilityService
 
     private function providerErrorCode(Throwable $exception): string
     {
-        if (in_array($exception->getMessage(), ['ai_competitor_response_invalid', 'ai_term_cleanup_response_invalid'], true)) {
+        if (in_array($exception->getMessage(), [
+            'ai_competitor_response_invalid', 'ai_term_cleanup_response_invalid', 'ai_provider_auth_failed',
+            'ai_monitor_model_not_open', 'ai_monitor_search_not_open', 'ai_monitor_empty_response',
+        ], true)) {
             return $exception->getMessage();
+        }
+
+        if (preg_match('/timed?\s*out/i', $exception->getMessage()) === 1) {
+            return 'ai_monitor_timeout';
         }
 
         return preg_match('/(?:HTTP\s*)?(?:401|403)\b/i', $exception->getMessage()) === 1

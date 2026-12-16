@@ -199,6 +199,12 @@ final class AdminAiSourceProviderService
             }
             $this->boundaryHook->afterModelMutationBeforeBinding($lockedActor);
             $this->writeSetting($settingKey, (int) $model->getKey());
+            if ($bindingType === 'ark' && isset($payload['search_method'])) {
+                SiteSetting::query()->updateOrCreate(
+                    ['setting_key' => AiVisibilityConfigurationResolver::ARK_SEARCH_METHOD_SETTING_KEY],
+                    ['setting_value' => $payload['search_method']],
+                );
+            }
 
             return $model;
         }, 3);

@@ -46,7 +46,7 @@ return [
     'current' => [
         'app/Data/Admin/AdminAiModelTestSnapshot.php' => ['category' => 'governance', 'owner' => 'governance test boundary', 'calls' => 1],
         'app/Http/Controllers/Admin/AiModelController.php' => ['category' => 'governance', 'owner' => 'model policy and mutation services', 'calls' => 2],
-        'app/Http/Controllers/Admin/AiSourceProviderController.php' => ['category' => 'system', 'owner' => 'super-admin system configuration boundary', 'calls' => 1],
+        'app/Http/Controllers/Admin/AiSourceProviderController.php' => ['category' => 'system', 'owner' => 'super-admin system configuration and transient monitor trial', 'calls' => 2],
         'app/Http/Controllers/Admin/ArticleAiOptimizationController.php' => ['category' => 'user_content', 'owner' => 'explicit model access check', 'calls' => 1],
         'app/Http/Controllers/Admin/DashboardController.php' => ['category' => 'governance', 'owner' => 'aggregate metadata reporting', 'calls' => 5],
         'app/Http/Controllers/Admin/KnowledgeBaseController.php' => ['category' => 'user_content', 'owner' => 'sanitized administrator model catalog', 'calls' => 1],

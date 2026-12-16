@@ -81,6 +81,7 @@
                 <button type="submit" name="ai_preset" value="custom" class="inline-flex min-h-9 items-center rounded-md bg-violet-600 px-4 text-sm font-semibold text-white transition duration-[120ms] motion-reduce:transition-none hover:bg-violet-700 active:scale-[.98] motion-reduce:active:scale-100">
                     <i data-lucide="filter" class="mr-2 h-4 w-4"></i>{{ __('admin.analytics.filters.apply') }}
                 </button>
+                <a href="#ai-monitor-history" class="inline-flex min-h-10 items-center rounded-md border border-gray-200 bg-white px-3 text-sm font-semibold text-gray-700">{{ __('ai_monitor.history') }}</a>
                 <a href="{{ route('admin.analytics.ai-visibility') }}" class="text-sm font-medium text-gray-500 underline-offset-4 hover:text-violet-700 hover:underline">{{ __('admin.growth_center.ai_visibility.clear_filters') }}</a>
                 <button type="button" data-ai-visibility-drawer-open class="ml-auto inline-flex min-h-9 items-center rounded-md bg-gray-950 px-4 text-sm font-semibold text-white transition duration-[120ms] motion-reduce:transition-none hover:bg-gray-800 active:scale-[.98] motion-reduce:active:scale-100">
                     <i data-lucide="search" class="mr-2 h-4 w-4"></i>{{ __('admin.growth_center.ai_visibility.workspace_open') }}
@@ -302,6 +303,7 @@
         @endif
     </div>
 
+    @include('admin.analytics._ai-visibility-history')
     @include('admin.analytics._ai-visibility-top-urls')
     @if (auth('admin')->user()?->isSuperAdmin())
         @include('admin.analytics._ai-visibility-collect')

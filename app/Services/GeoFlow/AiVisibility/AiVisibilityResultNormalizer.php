@@ -17,6 +17,8 @@ final class AiVisibilityResultNormalizer
         $answerSegments = [];
         $sources = [];
         $webSearchCalls = [];
+        $retrievedCards = [];
+        $assistantSearchCompleted = false;
 
         $output = $response['output'] ?? [];
         if (! is_array($output)) {
@@ -39,11 +41,25 @@ final class AiVisibilityResultNormalizer
                 continue;
             }
 
-            if ($type !== 'message') {
+            if ($type === 'doubao_app_call' && ($item['feature'] ?? null) === 'ai_search' && ($item['status'] ?? null) === 'completed') {
+                $assistantSearchCompleted = true;
+                $content = [];
+                foreach ((array) ($item['blocks'] ?? []) as $block) {
+                    if (! is_array($block)) {
+                        continue;
+                    }
+                    if (($block['type'] ?? null) === 'output_text') {
+                        $content[] = $block;
+                    }
+                    if (($block['type'] ?? null) === 'search') {
+                        array_push($retrievedCards, ...(array) ($block['results'] ?? []));
+                    }
+                }
+            } elseif ($type === 'message') {
+                $content = $item['content'] ?? [];
+            } else {
                 continue;
             }
-
-            $content = $item['content'] ?? [];
             if (! is_array($content)) {
                 continue;
             }
@@ -75,6 +91,21 @@ final class AiVisibilityResultNormalizer
             }
         }
 
+        foreach ($retrievedCards as $card) {
+            $url = $this->stringValue(data_get($card, 'text_card.url'));
+            if (! filter_var($url, FILTER_VALIDATE_URL) || ! in_array(strtolower((string) parse_url($url, PHP_URL_SCHEME)), ['https', 'http'], true)) {
+                continue;
+            }
+            $sources = $this->appendUniqueSource($sources, new AiVisibilitySourceData(
+                sourceType: 'web_search_result',
+                citationKey: null,
+                title: $this->nullableString(data_get($card, 'text_card.title')),
+                url: $url,
+                domain: $this->domainFromUrl($url),
+                rank: count($sources) + 1,
+            ));
+        }
+
         $fallbackText = $this->stringValue($response['output_text'] ?? '');
         $answerText = trim(implode("\n\n", array_filter($answerSegments, static fn (string $segment): bool => trim($segment) !== '')));
         if ($answerText === '' && $fallbackText !== '') {
@@ -93,6 +124,7 @@ final class AiVisibilityResultNormalizer
             metadata: array_filter([
                 'response_id' => $this->stringValue($response['id'] ?? ''),
                 'web_search_calls' => $webSearchCalls,
+                'assistant_search_completed' => $assistantSearchCompleted ?: null,
                 'tool_usage' => is_array($usage['tool_usage'] ?? null) ? $usage['tool_usage'] : null,
             ], static fn (mixed $value): bool => $value !== null && $value !== '' && $value !== []),
             rawRequest: $request,

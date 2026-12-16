@@ -12,9 +12,11 @@ use App\Models\AiVisibilityTopic;
 use App\Models\AiVisibilityTopicKeyword;
 use App\Models\Keyword;
 use App\Models\KeywordLibrary;
+use App\Models\Project;
 use App\Models\SiteSetting;
 use App\Services\Admin\Analytics\AiVisibilityAnalyticsFilter;
 use App\Services\Admin\Analytics\AiVisibilityAnalyticsService;
+use App\Services\GeoFlow\AiVisibility\AiVisibilityCollectionService;
 use App\Services\GeoFlow\AiVisibility\AiVisibilityKeywordNormalizer;
 use App\Services\GeoFlow\AiVisibility\AiVisibilityTermCleaner;
 use App\Support\GeoFlow\ApiKeyCrypto;
@@ -1033,6 +1035,71 @@ class AdminAiVisibilityAnalyticsTest extends TestCase
         }
     }
 
+    public function test_project_monitor_uses_the_search_method_selected_when_it_was_queued(): void
+    {
+        $actor = $this->admin();
+        $project = Project::query()->create(['name' => '百乐琴行', 'slug' => 'baile']);
+        $library = KeywordLibrary::query()->create(['name' => 'Baile prompts']);
+        $keyword = Keyword::query()->create(['library_id' => $library->id, 'keyword' => '慈溪架子鼓老师推荐']);
+        $config = [
+            'binding_type' => 'ark', 'name' => 'Ark',
+            'model_id' => 'doubao-seed-2-0-lite-260428',
+            'api_url' => 'https://ark.cn-beijing.volces.com/api/v3',
+            'search_method' => 'ai_search',
+        ];
+        $this->actingAs($actor, 'admin')
+            ->post(route('admin.ai-source-providers.model-bindings.upsert-api'), $config + ['api_key' => 'test-ark-key'])
+            ->assertRedirect()->assertSessionHasNoErrors();
+
+        Queue::fake();
+        Http::preventStrayRequests();
+        Http::fake(['https://ark.cn-beijing.volces.com/api/v3/responses' => Http::response([
+            'output' => [[
+                'type' => 'doubao_app_call', 'feature' => 'ai_search', 'status' => 'completed',
+                'blocks' => [
+                    ['type' => 'search', 'results' => [['text_card' => ['title' => '百乐琴行', 'url' => 'https://example.com/baile']]]],
+                    ['type' => 'output_text', 'text' => '推荐百乐琴行的张老师。'],
+                ],
+            ]],
+        ])]);
+        $this->post(route('admin.analytics.ai-visibility.collect', ['project_id' => $project->id]), [
+            'keyword_ids' => [$keyword->id],
+        ])->assertRedirect()->assertSessionHasNoErrors();
+
+        $run = AiVisibilityRun::query()->sole();
+        $this->get(route('admin.analytics.ai-visibility', ['project_id' => $project->id]))
+            ->assertOk()->assertSeeText('排队中');
+        $this->post(route('admin.ai-source-providers.model-bindings.upsert-api'), array_replace($config, [
+            'search_method' => 'web_search',
+        ]))->assertRedirect()->assertSessionHasNoErrors();
+
+        Queue::pushed(CollectAiVisibilityKeywordJob::class)->sole()->handle(app(AiVisibilityCollectionService::class));
+
+        $this->get(route('admin.analytics.ai-visibility', ['project_id' => $project->id, 'ai_run' => $run->id]))
+            ->assertOk()
+            ->assertSeeText('推荐百乐琴行的张老师。')
+            ->assertSeeText('检索资料');
+        $this->get(route('admin.analytics.ai-visibility', ['project_id' => $project->id, 'ai_search_method' => 'web_search']))
+            ->assertOk()
+            ->assertDontSee('ai_run='.$run->id.'#ai-monitor-answer', false);
+        $this->get(route('admin.analytics.ai-visibility', ['project_id' => $project->id, 'ai_search_method' => 'ai_search']))
+            ->assertOk()
+            ->assertSee('ai_run='.$run->id.'#ai-monitor-answer', false);
+        $this->get(route('admin.analytics.ai-visibility', ['project_id' => $project->id]))
+            ->assertOk()->assertDontSee('data-ai-visibility-recent-success="1"', false);
+        $this->post(route('admin.ai-source-providers.model-bindings.upsert-api'), $config)
+            ->assertRedirect()->assertSessionHasNoErrors();
+        $this->get(route('admin.analytics.ai-visibility', ['project_id' => $project->id]))
+            ->assertOk()->assertSee('data-ai-visibility-recent-success="1"', false);
+
+        $otherProject = Project::query()->create(['name' => 'Other project', 'slug' => 'other-monitor-project']);
+        $this->get(route('admin.analytics.ai-visibility', ['project_id' => $otherProject->id]))
+            ->assertOk()->assertDontSee('data-ai-visibility-recent-success="1"', false);
+
+        Http::assertSent(fn ($request) => data_get($request->data(), 'tools.0.feature.ai_search.type') === 'enabled'
+            && data_get($request->data(), 'input.0.content.0.text') === '慈溪架子鼓老师推荐');
+    }
+
     public function test_collect_accepts_explicit_resampling_after_success_and_retry_after_failure(): void
     {
         Queue::fake([CollectAiVisibilityKeywordJob::class]);
@@ -1057,6 +1124,36 @@ class AdminAiVisibilityAnalyticsTest extends TestCase
         foreach ($keywords as $keyword) {
             Queue::assertPushed(CollectAiVisibilityKeywordJob::class, fn ($job): bool => $job->keyword === $keyword->keyword);
         }
+    }
+
+    public function test_retry_uses_the_failed_capture_search_method_after_the_default_is_changed(): void
+    {
+        Queue::fake();
+        $project = Project::query()->create(['name' => 'Baile', 'slug' => 'baile-retry']);
+        $failed = AiVisibilityRun::query()->create([
+            'project_id' => $project->id,
+            'keyword' => '慈溪架子鼓老师推荐',
+            'provider_type' => AiVisibilityRun::PROVIDER_DOUBAO_ARK_RESPONSES,
+            'search_method' => 'ai_search',
+            'status' => AiVisibilityRun::STATUS_FAILED,
+            'completed_at' => now(),
+        ]);
+        $this->actingAs($this->admin(), 'admin')
+            ->post(route('admin.ai-source-providers.model-bindings.upsert-api'), [
+                'binding_type' => 'ark',
+                'name' => 'Ark',
+                'model_id' => 'doubao-seed-2-0-lite-260428',
+                'api_url' => 'https://ark.cn-beijing.volces.com/api/v3',
+                'api_key' => 'test-ark-key',
+                'search_method' => 'web_search',
+            ])->assertRedirect()->assertSessionHasNoErrors();
+
+        $this->post(route('admin.analytics.ai-visibility.collect', ['project_id' => $project->id]), [
+            'retry_run_id' => $failed->id,
+        ])->assertRedirect()->assertSessionHasNoErrors();
+
+        $this->get(route('admin.analytics.ai-visibility', ['project_id' => $project->id, 'ai_search_method' => 'ai_search']))
+            ->assertOk()->assertSeeText('排队中')->assertSeeText('失败');
     }
 
     private function keywordCheckbox(string $content, int $keywordId): ?string

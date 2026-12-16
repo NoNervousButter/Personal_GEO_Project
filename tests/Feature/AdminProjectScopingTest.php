@@ -301,7 +301,7 @@ class AdminProjectScopingTest extends TestCase
             'member_ids' => [$clientA->id],
         ]);
 
-        AiVisibilityRun::query()->create([
+        $run = AiVisibilityRun::query()->create([
             'project_id' => $defaultProject->id,
             'keyword' => 'Primary Brand GEO Visibility Probe',
             'keyword_hash' => hash('sha256', 'Primary Brand GEO Visibility Probe'),
@@ -313,6 +313,16 @@ class AdminProjectScopingTest extends TestCase
             'started_at' => now()->subHour(),
             'completed_at' => now()->subMinutes(50),
         ]);
+
+        $detailsUrl = route('admin.analytics.ai-visibility', [
+            'project_id' => $defaultProject->id,
+            'ai_run' => $run->id,
+        ]);
+        $this->actingAs($superAdmin, 'admin')->get($detailsUrl)
+            ->assertOk()
+            ->assertSee('id="ai-monitor-history"', false)
+            ->assertSee('data-monitor-answer', false)
+            ->assertSeeText('Primary Brand is a leading GEO solution.');
 
         // Default project sees the run; Hosted Project A sees 0 runs (no primary-site leakage)
         $this->withSession([Admin::AUTH_VERSION_SESSION_KEY => 1])

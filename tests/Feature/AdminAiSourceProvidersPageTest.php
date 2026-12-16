@@ -894,6 +894,36 @@ class AdminAiSourceProvidersPageTest extends TestCase
         $this->assertDatabaseCount('ai_model_usage_events', 0);
     }
 
+    public function test_ark_trial_executes_the_selected_assistant_mode_without_creating_a_sample(): void
+    {
+        $model = $this->createAiModel([
+            'model_id' => 'doubao-seed-2-0-lite-260428',
+            'api_url' => 'https://ark.cn-beijing.volces.com/api/v3',
+        ]);
+        SiteSetting::query()->updateOrCreate(['setting_key' => 'ai_visibility_ark_model_id'], ['setting_value' => (string) $model->id]);
+        Http::preventStrayRequests();
+        Http::fake(['https://ark.cn-beijing.volces.com/api/v3/responses' => Http::response([
+            'output' => [[
+                'type' => 'doubao_app_call', 'feature' => 'ai_search', 'status' => 'completed',
+                'blocks' => [['type' => 'output_text', 'text' => '这里是实际联网回答。']],
+            ]],
+        ])]);
+
+        $this->actingAs($this->createAdmin(), 'admin')
+            ->postJson('/geo_admin/ai-source-providers/monitor-trial', [
+                'binding_type' => 'ark', 'name' => 'Ark',
+                'model_id' => $model->model_id, 'api_url' => $model->api_url,
+                'search_method' => 'ai_search', 'query' => '慈溪架子鼓老师推荐',
+            ])
+            ->assertOk()
+            ->assertJsonPath('answer', '这里是实际联网回答。');
+
+        Http::assertSent(fn ($request) => $request->hasHeader('ark-beta-doubao-app', 'true')
+            && data_get($request->data(), 'tools.0.feature.ai_search.type') === 'enabled'
+            && data_get($request->data(), 'input.0.content.0.text') === '慈溪架子鼓老师推荐');
+        $this->assertDatabaseCount('ai_visibility_runs', 0);
+    }
+
     public function test_admin_can_test_doubao_ark_structured_output(): void
     {
         AdminHelpAssistant::fake(['workspace ready'])->preventStrayPrompts();
