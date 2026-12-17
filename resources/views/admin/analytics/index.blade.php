@@ -51,10 +51,10 @@
             'span' => 'lg:col-span-6',
             'tone' => 'bg-violet-600',
             'icon' => 'scan-search',
-            'main' => number_format((float) ($cards['ai_visibility']['visibility'] ?? 0), 1).'%',
+            'main' => isset($cards['ai_visibility']['visibility']) ? number_format($cards['ai_visibility']['visibility'],1).'%' : '--',
             'main_label' => __('admin.analytics.overview.cards.ai_visibility.main'),
             'secondary' => [
-                [__('admin.analytics.overview.cards.ai_visibility.top3'), number_format((float) ($cards['ai_visibility']['top3'] ?? 0), 1).'%'],
+                [__('admin.analytics.overview.cards.ai_visibility.top3'), isset($cards['ai_visibility']['top3']) ? number_format($cards['ai_visibility']['top3'],1).'%' : '--'],
                 [__('admin.analytics.overview.cards.ai_visibility.samples'), (int) ($cards['ai_visibility']['samples'] ?? 0)],
             ],
             'period' => __('admin.analytics.overview.periods.60d'),
@@ -113,7 +113,7 @@
                 >
                     <p class="flex min-h-10 items-center justify-center text-sm font-medium leading-5 text-gray-500">{{ __('admin.analytics.overview.metrics.'.$card['key']) }}</p>
                     <p class="mt-2 text-center font-mono text-3xl font-semibold tabular-nums text-gray-950">
-                        {{ is_float($metrics[$card['key']] ?? null) ? number_format((float) $metrics[$card['key']], 1) : number_format((int) ($metrics[$card['key']] ?? 0)) }}{{ $card['suffix'] ?? '' }}
+                        @if (array_key_exists($card['key'],$metrics) && $metrics[$card['key']] === null) -- @else {{ is_float($metrics[$card['key']] ?? null) ? number_format((float) $metrics[$card['key']], 1) : number_format((int) ($metrics[$card['key']] ?? 0)) }}{{ $card['suffix'] ?? '' }} @endif
                     </p>
                     <p class="mt-1 text-center text-xs text-gray-400">{{ __('admin.analytics.overview.periods.'.$card['period']) }}</p>
                 </article>

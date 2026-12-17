@@ -7,6 +7,7 @@ use App\Data\Ai\SystemAiIdentity;
 use App\Models\AiVisibilityRun;
 use App\Models\AiVisibilitySource;
 use App\Models\AiVisibilityTopic;
+use App\Models\Project;
 use App\Services\Admin\ProjectScopedQueryService;
 use App\Services\GeoFlow\AiVisibility\AiVisibilityConfigurationResolver;
 use App\Services\GeoFlow\AiVisibility\AiVisibilityTermCleaner;
@@ -16,6 +17,7 @@ use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\HtmlString;
 use Illuminate\Support\Str;
 
 class AiVisibilityAnalyticsService
@@ -30,7 +32,69 @@ class AiVisibilityAnalyticsService
     /**
      * @return array{configured: bool, kpis: array<string, float>, sampled_runs: int}
      */
+    private function rules(?ProjectScope $scope): array
+    {
+        if (! $scope?->selectedProject) {
+            return [$this->brandAliases(), $this->ownedHosts()];
+        }
+        $brand = $scope->selectedProject->visibility_brand;
+
+        return $brand ? [[$brand['name'], ...$brand['aliases']], $brand['domains']] : [[], []];
+    }
+
+    public function evidence(AiVisibilityRun $run): ?array
+    {
+        $brand = $run->project_id ? Project::find($run->project_id)?->visibility_brand : null;
+        if (! $brand) {
+            return null;
+        }
+        $names = [$brand['name'], ...$brand['aliases']];
+        usort($names, fn ($a, $b) => strlen($b) <=> strlen($a));
+        $text = (string) $run->answer_text;
+        $parts = preg_split('/('.implode('|', array_map(fn ($name) => preg_quote($name, '/'), $names)).')/iu', $text, -1, PREG_SPLIT_DELIM_CAPTURE);
+        $hits = [];
+        foreach ($this->analyzeRun($run, $names, $brand['domains'], true)['sources'] as $source) {
+            if ($source['brand_mentioned']) {
+                $hits[$source['id']] = $source;
+            }
+        }
+        $html = '';
+        foreach ($parts as $index => $part) {
+            $html .= $index % 2 ? '<mark>'.e($part).'</mark>' : e($part);
+        }
+
+        return ['answer' => new HtmlString($html), 'names' => $this->matches($text, $names), 'sources' => $hits];
+    }
+
+    private function matches(string $text, array $names): array
+    {
+        return array_values(array_filter($names, fn ($name) => mb_stripos($text, $name) !== false));
+    }
+
+    private function withBrandMetrics(array $result, ?ProjectScope $scope): array
+    {
+        if ($scope?->selectedProject && ! $scope->selectedProject->visibility_brand) {
+            $empty = ['brand_visibility' => null, 'top1_rate' => null, 'top3_rate' => null];
+            $result['kpis'] = $empty + $result['kpis'];
+            if (isset($result['trend'])) {
+                $result['trend'] = array_map(fn ($row) => ['visibility' => null, 'top1' => null, 'top3' => null] + $row, $result['trend']);
+                $result['keywords'] = array_map(fn ($row) => $empty + $row, $result['keywords']);
+            }
+        }
+        if (isset($result['brand']) && $scope?->selectedProject) {
+            [$names,$domains] = $this->rules($scope);
+            $result['brand'] = ['name' => $names[0] ?? null, 'aliases' => $names, 'owned_hosts' => $domains];
+        }
+
+        return $result;
+    }
+
     public function snapshot(int $days = 60, ?ProjectScope $projectScope = null): array
+    {
+        return $this->withBrandMetrics($this->buildSnapshot($days, $projectScope), $projectScope);
+    }
+
+    private function buildSnapshot(int $days = 60, ?ProjectScope $projectScope = null): array
     {
         $days = max(1, min(90, $days));
         $filter = AiVisibilityAnalyticsFilter::forDays($days, $projectScope);
@@ -54,8 +118,7 @@ class AiVisibilityAnalyticsService
             ];
         }
 
-        $brandAliases = $this->brandAliases();
-        $ownedHosts = $this->ownedHosts();
+        [$brandAliases,$ownedHosts] = $this->rules($filter->projectScope);
         $runs = AiVisibilityRun::query()
             ->with(['sources' => fn ($query) => $query
                 ->select($this->sourceColumns())
@@ -64,7 +127,7 @@ class AiVisibilityAnalyticsService
             ->whereIn('id', $sampledRunIds)
             ->select('id', 'keyword', 'provider_type', 'ai_visibility_topic_id', 'answer_text', 'analysis_json', 'completed_at', 'created_at')
             ->get()
-            ->map(fn (AiVisibilityRun $run): array => $this->analyzeRunForKpis($run, $brandAliases, $ownedHosts));
+            ->map(fn (AiVisibilityRun $run): array => $this->analyzeRun($run, $brandAliases, $ownedHosts, true));
 
         return [
             'configured' => (bool) ($configuration['configured'] ?? false),
@@ -77,6 +140,11 @@ class AiVisibilityAnalyticsService
      * @return array<string, mixed>
      */
     public function overview(int|AiVisibilityAnalyticsFilter $filter = 14, bool $refreshTermCleanup = false): array
+    {
+        return $this->withBrandMetrics($this->buildOverview($filter, $refreshTermCleanup), is_int($filter) ? null : $filter->projectScope);
+    }
+
+    private function buildOverview(int|AiVisibilityAnalyticsFilter $filter = 14, bool $refreshTermCleanup = false): array
     {
         $filter = is_int($filter) ? AiVisibilityAnalyticsFilter::forDays($filter) : $filter;
         $days = $filter->days();
@@ -109,8 +177,7 @@ class AiVisibilityAnalyticsService
             ->orderBy('id')
             ->get();
 
-        $brandAliases = $this->brandAliases();
-        $ownedHosts = $this->ownedHosts();
+        [$brandAliases,$ownedHosts] = $this->rules($filter->projectScope);
         $analyzedRuns = $sampledRuns
             ->map(fn (AiVisibilityRun $run): array => $this->analyzeRun($run, $brandAliases, $ownedHosts))
             ->values();
@@ -323,7 +390,7 @@ class AiVisibilityAnalyticsService
      * @param  list<string>  $ownedHosts
      * @return array<string, mixed>
      */
-    private function analyzeRun(AiVisibilityRun $run, array $brandAliases, array $ownedHosts): array
+    private function analyzeRun(AiVisibilityRun $run, array $brandAliases, array $ownedHosts, bool $light = false): array
     {
         $sources = $run->sources
             ->values()
@@ -357,6 +424,8 @@ class AiVisibilityAnalyticsService
                     'authority_label' => $this->authorityLabel($source->authority_level),
                     'rank' => $rank,
                     'brand_mentioned' => $brandMentioned,
+                    'matched_names' => $this->matches($brandText, $brandAliases),
+                    'matched_domains' => array_values(array_filter($ownedHosts, fn ($host) => $this->domainMatches($domain, [$host]))),
                     'text' => $brandText,
                     'term_text' => $termText,
                 ];
@@ -387,58 +456,15 @@ class AiVisibilityAnalyticsService
             'best_brand_rank' => $brandSourceRanks->min(),
             'sentiment' => $sentiment['label'],
             'sentiment_score' => $sentiment['score'],
-            'terms' => $this->termsForRun($answerText, $sources, $brandAliases),
+            'terms' => $light ? [] : $this->termsForRun($answerText, $sources, $brandAliases),
             'sources' => $sources->map(fn (array $source): array => array_diff_key($source, ['text' => true, 'term_text' => true]))->all(),
-            'source_terms' => $sources->map(fn (array $source): array => [
+            'source_terms' => $light ? [] : $sources->map(fn (array $source): array => [
                 'domain' => $source['domain'],
                 'rank' => $source['rank'],
                 'terms' => $this->extractTerms($source['term_text'], $brandAliases),
             ])->all(),
             'analysis' => is_array($run->analysis_json) ? $run->analysis_json : [],
             'created_at' => $run->created_at?->toDateTimeString(),
-        ];
-    }
-
-    /**
-     * @param  list<string>  $brandAliases
-     * @param  list<string>  $ownedHosts
-     * @return array<string, mixed>
-     */
-    private function analyzeRunForKpis(AiVisibilityRun $run, array $brandAliases, array $ownedHosts): array
-    {
-        $brandSourceRanks = $run->sources
-            ->values()
-            ->map(function (AiVisibilitySource $source, int $index) use ($brandAliases, $ownedHosts): ?int {
-                $domain = $this->sourceDomain($source);
-                $brandText = implode(' ', array_filter([
-                    $source->title,
-                    $source->site_name,
-                    $source->domain,
-                    $source->url,
-                    $source->snippet,
-                    $source->summary,
-                    $source->content_excerpt,
-                ], static fn (mixed $value): bool => trim((string) $value) !== ''));
-
-                if (! $this->domainMatches($domain, $ownedHosts) && ! $this->containsAny($brandText, $brandAliases)) {
-                    return null;
-                }
-
-                return (int) ($source->rank ?: $index + 1);
-            })
-            ->filter(fn (?int $rank): bool => $rank !== null && $rank > 0);
-        $sentiment = $this->sentiment($run);
-
-        return [
-            'date' => $this->runDate($run),
-            'keyword' => trim((string) $run->keyword),
-            'provider_type' => (string) $run->provider_type,
-            'brand_visible' => $this->containsAny((string) $run->answer_text, $brandAliases)
-                || $brandSourceRanks->contains(fn (int $rank): bool => $rank <= 3),
-            'top1' => $brandSourceRanks->contains(fn (int $rank): bool => $rank === 1),
-            'top3' => $brandSourceRanks->contains(fn (int $rank): bool => $rank <= 3),
-            'sentiment' => $sentiment['label'],
-            'sentiment_score' => $sentiment['score'],
         ];
     }
 

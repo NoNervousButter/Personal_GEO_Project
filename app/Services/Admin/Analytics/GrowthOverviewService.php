@@ -35,7 +35,7 @@ class GrowthOverviewService
             'metrics' => [
                 'today_visits' => $traffic['pv'],
                 'published_7d' => $content['published'],
-                'brand_visibility_60d' => (float) ($ai['kpis']['brand_visibility'] ?? 0),
+                'brand_visibility_60d' => $ai['kpis']['brand_visibility'] ?? null,
                 'new_leads' => $leads['new'],
                 'pending_followups' => $leads['pending'],
             ],
@@ -43,8 +43,8 @@ class GrowthOverviewService
                 'content' => $content,
                 'traffic' => $traffic,
                 'ai_visibility' => [
-                    'visibility' => (float) ($ai['kpis']['brand_visibility'] ?? 0),
-                    'top3' => (float) ($ai['kpis']['top3_rate'] ?? 0),
+                    'visibility' => $ai['kpis']['brand_visibility'] ?? null,
+                    'top3' => $ai['kpis']['top3_rate'] ?? null,
                     'samples' => (int) ($ai['sampled_runs'] ?? 0),
                     'configured' => (bool) ($ai['configured'] ?? false),
                 ],

@@ -300,7 +300,7 @@ final class ProjectScopedQueryService
 
         return $query->where(function ($scoped) use ($scope, $table): void {
             $scoped->whereIn($table.'.project_id', $scope->projectIds);
-            if ($scope->includesPrimarySite) {
+            if ($scope->includesPrimarySite && $table !== 'ai_visibility_runs') {
                 $scoped->orWhereNull($table.'.project_id');
             }
         });
