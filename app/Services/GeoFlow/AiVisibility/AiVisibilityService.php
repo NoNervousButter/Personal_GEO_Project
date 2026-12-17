@@ -272,12 +272,16 @@ final class AiVisibilityService
         $isSample = in_array($attributes['provider_type'], AiVisibilityRun::SAMPLE_PROVIDERS, true);
         $keywordHash = $isSample ? AiVisibilityKeywordNormalizer::hash($keyword) : null;
         $attributes['keyword_hash'] = $keywordHash;
-        $projectId = $attributes['project_id'] ?? null;
+        $projectId = $attributes['project_id'] ?? $topic?->project_id;
+        if ($topic && $topic->project_id != $projectId) {
+            throw new \InvalidArgumentException('专题与项目不匹配');
+        }
+        $attributes['project_id'] = $projectId;
         $attributes['ai_visibility_topic_id'] = ! $isSample ? null : ($topic?->id
             ?? ($keywordHash === AiVisibilityKeywordNormalizer::hash('')
                 ? null
                 : AiVisibilityTopicKeyword::query()->where('keyword_hash', $keywordHash)
-                    ->when($projectId !== null, fn ($query) => $query->whereHas('topic', fn ($topics) => $topics->where('project_id', $projectId)))
+                    ->whereHas('topic', fn ($topics) => $topics->where('project_id', $projectId))
                     ->value('ai_visibility_topic_id')));
 
         return AiVisibilityRun::query()->create(array_replace([

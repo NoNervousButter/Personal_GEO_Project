@@ -31,6 +31,7 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -74,6 +75,11 @@ class AiVisibilityAnalyticsController extends Controller
             'block_hosts' => preg_split('/[|,\r\n]+/', (string) ($payload['block_hosts'] ?? ''), -1, PREG_SPLIT_NO_EMPTY),
         ]);
         $topic = ($payload['topic_id'] ?? null) ? AiVisibilityTopic::find((int) $payload['topic_id']) : null;
+        $selected = app(ProjectContextResolver::class)->resolveScope($request->user('admin'), $request)->selectedProjectId();
+        if ($selected && $topic && $topic->project_id != $selected) {
+            throw ValidationException::withMessages(['topic_id' => '请选择当前项目的专题。']);
+        }
+        $options['project_id'] = $selected ?? $topic?->project_id;
         $run = $this->visibility->runDoubaoSearchCustom(
             $provider,
             (string) $payload['query'],
@@ -92,7 +98,7 @@ class AiVisibilityAnalyticsController extends Controller
                     metadata: is_array($source->metadata_json) ? $source->metadata_json : [],
                 ))->values()->all();
                 try {
-                    $this->visibility->runDeepSeekAnalysis(SystemAiIdentity::forVisibilityCollection(), $model, (string) $payload['query'], '识别搜索结果提及的全部竞品，输出严格 JSON：{"competitors":[{"name":"品牌","aliases":[],"confidence":0.8,"evidence":[{"url":"逐字复制输入信源URL","reason":"证据"}]}]}。无可靠信源URL时evidence为空数组。', $sources, topic: $topic);
+                    $this->visibility->runDeepSeekAnalysis(SystemAiIdentity::forVisibilityCollection(), $model, (string) $payload['query'], '识别搜索结果提及的全部竞品，输出严格 JSON：{"competitors":[{"name":"品牌","aliases":[],"confidence":0.8,"evidence":[{"url":"逐字复制输入信源URL","reason":"证据"}]}]}。无可靠信源URL时evidence为空数组。', $sources, options: ['project_id' => $options['project_id']], topic: $topic);
                 } catch (\Throwable) {
                     // Search results remain available even if optional analysis is unavailable.
                 }
@@ -108,14 +114,21 @@ class AiVisibilityAnalyticsController extends Controller
             'run_id' => ['required', 'integer', 'exists:ai_visibility_runs,id'],
             'topic_id' => ['required', 'integer', 'exists:ai_visibility_topics,id'],
         ]);
-        $run = AiVisibilityRun::query()->whereIn('provider_type', AiVisibilityRun::SAMPLE_PROVIDERS)->findOrFail((int) $payload['run_id']);
-        $run->update(['ai_visibility_topic_id' => (int) $payload['topic_id']]);
-        if ($run->keyword_hash !== null && $run->keyword_hash !== AiVisibilityKeywordNormalizer::hash('')) {
-            AiVisibilityTopicKeyword::query()->updateOrCreate(
-                ['keyword_hash' => $run->keyword_hash],
-                ['ai_visibility_topic_id' => (int) $payload['topic_id'], 'keyword' => $run->keyword],
-            );
-        }
+        $run = DB::transaction(function () use ($payload) {
+            $run = AiVisibilityRun::query()->whereIn('provider_type', AiVisibilityRun::SAMPLE_PROVIDERS)->lockForUpdate()->findOrFail($payload['run_id']);
+            abort_unless(AiVisibilityTopic::where('project_id', $run->project_id)->whereKey($payload['topic_id'])->exists(), 422);
+            $run->update(['ai_visibility_topic_id' => $payload['topic_id']]);
+            if ($run->keyword_hash !== null && $run->keyword_hash !== AiVisibilityKeywordNormalizer::hash('')) {
+                $values = ['ai_visibility_topic_id' => $payload['topic_id'], 'keyword' => $run->keyword];
+                $mapping = AiVisibilityTopicKeyword::firstOrCreate(['keyword_hash' => $run->keyword_hash], $values);
+                if (! $mapping->wasRecentlyCreated) {
+                    AiVisibilityTopicKeyword::where('keyword_hash', $run->keyword_hash)
+                        ->whereHas('topic', fn ($topic) => $topic->where('project_id', $run->project_id))->update($values);
+                }
+            }
+
+            return $run;
+        });
 
         return redirect()->route('admin.analytics.ai-visibility', ['ai_run' => $run->id])->with('message', '已归类');
     }
