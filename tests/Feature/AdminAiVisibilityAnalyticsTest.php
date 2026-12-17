@@ -16,6 +16,7 @@ use App\Models\Project;
 use App\Models\SiteSetting;
 use App\Services\Admin\Analytics\AiVisibilityAnalyticsFilter;
 use App\Services\Admin\Analytics\AiVisibilityAnalyticsService;
+use App\Services\Admin\ProjectContextResolver;
 use App\Services\GeoFlow\AiVisibility\AiVisibilityCollectionService;
 use App\Services\GeoFlow\AiVisibility\AiVisibilityKeywordNormalizer;
 use App\Services\GeoFlow\AiVisibility\AiVisibilityTermCleaner;
@@ -881,6 +882,50 @@ class AdminAiVisibilityAnalyticsTest extends TestCase
      * @param  list<array{title: string, domain: string, rank: int, snippet: string}>  $sources
      * @param  list<array<string, mixed>>  $competitors
      */
+    public function test_brand_and_assignment_reject_unauthorized_writes_and_invalid_domains(): void
+    {
+        $admin = $this->admin();
+        $project = Project::create(['name' => '客户', 'slug' => 'brand-guard']);
+        $url = route('admin.analytics.ai-visibility.brand', $project);
+        $input = ['type' => '机构', 'name' => '机构名称', 'domains' => 'https://invalid.example/path'];
+        $this->actingAs($admin, 'admin')->post($url, $input)->assertSessionHasErrors('domains.0');
+        $admin->forceFill(['role' => 'client', 'project_scope_mode' => 'assigned'])->save();
+        $this->actingAs($admin->fresh(), 'admin')->post($url, $input)->assertForbidden();
+        $this->post(route('admin.analytics.ai-visibility.assign-project'), ['target' => $project->id, 'confirmed' => 1, 'runs' => [1]])->assertForbidden();
+        $this->assertNull($project->fresh()->visibility_brand);
+    }
+
+    public function test_project_brand_recalculates_history_and_assigns_atomically(): void
+    {
+        $admin = $this->admin();
+        $this->actingAs($admin, 'admin');
+        $project = Project::create(['name' => '客户', 'slug' => 'monitor-a']);
+        $other = Project::create(['name' => '客户二', 'slug' => 'monitor-b']);
+        $scope = fn ($p) => app(ProjectContextResolver::class)->scopeForProject($admin, $p->fresh());
+        $service = app(AiVisibilityAnalyticsService::class);
+        $ids = [];
+        foreach (['<b>百乐琴行</b>', '张建波', '百乐和张建波', '无', '无', '百乐'] as $i => $answer) {
+            $ids[] = $this->completedRun('同题', AiVisibilityRun::PROVIDER_DOUBAO_ARK_RESPONSES, $answer, 'positive', now()->toDateTimeString(), in_array($i, [3, 4]) ? [['title' => '网页', 'domain' => 'www.piano.example', 'snippet' => '', 'rank' => $i === 3 ? 2 : 4]] : [])->id;
+        }
+        $assign = route('admin.analytics.ai-visibility.assign-project');
+        $this->get(route('admin.analytics.ai-visibility', ['project_id' => 'all']))->assertOk()->assertSee('分配勾选的未归属记录');
+        $this->post($assign, ['runs' => array_slice($ids, 0, 5), 'target' => $project->id, 'confirmed' => 1])->assertRedirect()->assertSessionHasNoErrors();
+        $this->post($assign, ['runs' => [$ids[0], $ids[5]], 'target' => $other->id, 'confirmed' => 1])->assertSessionHasErrors('runs');
+        $this->assertNull(AiVisibilityRun::find($ids[5])->project_id);
+        $this->assertNull($service->snapshot(14, $scope($project))['kpis']['brand_visibility']);
+        foreach ([0 => '无此名称', 40 => '百乐', 60 => '百乐，张建波', 80 => '百乐，张建波，百乐'] as $rate => $aliases) {
+            $this->post(route('admin.analytics.ai-visibility.brand', $project), ['type' => '机构', 'name' => $rate ? '百乐琴行' : '其他', 'aliases' => $aliases, 'domains' => $rate === 80 ? 'piano.example' : ''])->assertSessionHasNoErrors();
+            $snapshot = $service->snapshot(14, $scope($project));
+            $this->assertSame((float) $rate, $snapshot['kpis']['brand_visibility']);
+            $this->assertSame((float) $rate, $service->overview(AiVisibilityAnalyticsFilter::forDays(14, $scope($project)))['kpis']['brand_visibility']);
+        }
+        $this->assertSame(20.0, $snapshot['kpis']['top3_rate']);
+        $this->assertSame(0.0, $snapshot['kpis']['top1_rate']);
+        $this->post($assign, ['runs' => [$ids[5]], 'target' => $other->id, 'confirmed' => 1])->assertSessionHasNoErrors();
+        $this->assertNull($service->snapshot(14, $scope($other))['kpis']['brand_visibility']);
+        $this->get(route('admin.analytics.ai-visibility', ['project_id' => $project->id, 'ai_run' => $ids[0]]))->assertOk()->assertSee('&lt;b&gt;<mark>百乐琴行</mark>', false);
+    }
+
     private function completedRun(
         string $keyword,
         string $providerType,
