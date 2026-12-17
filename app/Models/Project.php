@@ -34,6 +34,7 @@ class Project extends Model
     protected function casts(): array
     {
         return [
+            'visibility_brand' => 'array',
             'is_default' => 'boolean',
             'created_by_admin_id' => 'integer',
         ];
