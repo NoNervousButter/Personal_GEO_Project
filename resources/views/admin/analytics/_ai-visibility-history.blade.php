@@ -29,7 +29,13 @@
                 </p>
             </div>
             <h4 class="font-semibold">{{ __('ai_monitor.answer') }}</h4>
-            <div class="whitespace-pre-wrap break-words text-sm text-gray-800">{{ $selectedRun->answer_text ?: __('ai_monitor.no_answer') }}</div>
+            @if ($evidence)
+                <p class="mb-2 text-sm text-violet-700">正文命中 · {{ implode('、',$evidence['names']) ?: '无' }}</p>
+                @foreach ($evidence['sources'] as $hit)
+                    <p class="text-sm text-violet-700">信源第 {{ $hit['rank'] }} 位 · {{ implode('、',array_merge($hit['matched_names'],$hit['matched_domains'])) }} {{ $hit['rank'] > 3 ? '（前三之外，不计入）' : '' }}</p>
+                @endforeach
+            @endif
+            <div class="whitespace-pre-wrap break-words text-sm text-gray-800">{{ $selectedRun->answer_text ? ($evidence['answer'] ?? $selectedRun->answer_text) : __('ai_monitor.no_answer') }}</div>
             @if ($selectedRun->error_message)
                 @php($errorLabel = 'ai_monitor.errors.'.$selectedRun->error_message)
                 <p class="text-sm text-red-800">{{ \Illuminate\Support\Facades\Lang::has($errorLabel) ? __($errorLabel) : __('ai_monitor.errors.ai_provider_request_failed') }}</p>

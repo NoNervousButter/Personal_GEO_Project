@@ -14,6 +14,7 @@ use App\Models\AiVisibilityTopic;
 use App\Models\AiVisibilityTopicKeyword;
 use App\Models\Keyword;
 use App\Models\KeywordLibrary;
+use App\Models\Project;
 use App\Services\Admin\Analytics\AiVisibilityAnalyticsFilter;
 use App\Services\Admin\Analytics\AiVisibilityAnalyticsService;
 use App\Services\Admin\Analytics\AiVisibilityCompetitorDetectionService;
@@ -108,6 +109,36 @@ class AiVisibilityAnalyticsController extends Controller
         return redirect()->route('admin.analytics.ai-visibility', ['ai_run' => $run->id])->with('message', '搜索完成');
     }
 
+    public function saveBrand(Request $request, Project $project, ProjectContextResolver $resolver): RedirectResponse
+    {
+        abort_unless($resolver->canManageProject($request->user('admin'), $project), 403);
+        $data = $request->validate([
+            'type' => 'required|in:个人,企业,品牌,产品,机构',
+            'name' => 'required|string|max:100',
+            'aliases' => 'nullable|string|max:3000',
+            'domains' => 'nullable|string|max:3000',
+        ]);
+        $list = static fn (string $key) => collect(preg_split('/[\r\n,，、]+/u', $data[$key] ?? ''))->map(fn ($value) => trim($value))->reject(fn ($value) => $value === '')->unique(fn ($value) => mb_strtolower($value));
+        $brand = [
+            'type' => $data['type'],
+            'name' => trim($data['name']),
+            'aliases' => $list('aliases')->reject(fn ($value) => mb_strtolower($value) === mb_strtolower($data['name']))->values()->all(),
+            'domains' => $list('domains')->map(fn ($value) => strtolower($value))->values()->all(),
+        ];
+        validator($brand, [
+            'aliases' => 'array|max:50', 'aliases.*' => 'string|max:100',
+            'domains' => 'array|max:50', 'domains.*' => ['max:253', 'regex:/^[a-z0-9.-]+\.[a-z]{2,63}$/D', function ($attribute, $value, $fail) {
+                if (! filter_var($value, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME)) {
+                    $fail('请输入有效域名');
+                }
+            }],
+        ])->validate();
+        $project->visibility_brand = $brand;
+        $project->save();
+
+        return back()->with('message', '已更新监测对象，历史数据按最新设置计算');
+    }
+
     public function assignTopic(Request $request): RedirectResponse
     {
         $payload = $request->validate([
@@ -140,7 +171,7 @@ class AiVisibilityAnalyticsController extends Controller
         }
 
         $query = AiVisibilityRun::query()
-            ->with('sources')
+            ->with(['sources' => fn ($query) => $query->orderByRaw('COALESCE(rank, 999999) asc')->orderBy('id')])
             ->whereIn('provider_type', AiVisibilityRun::SAMPLE_PROVIDERS)
             ->whereKey($id);
         $scopedQuery->applyAiVisibilityScope($query, $projectScope, 'ai_visibility_runs');
@@ -209,6 +240,9 @@ class AiVisibilityAnalyticsController extends Controller
                 ],
             ],
             'selectedRun' => $selectedRun,
+            'brandProject' => $projectScope->selectedProject,
+            'canEditBrand' => $projectScope->selectedProject && app(ProjectContextResolver::class)->canManageProject($admin, $projectScope->selectedProject),
+            'evidence' => $selectedRun ? app(AiVisibilityAnalyticsService::class)->evidence($selectedRun) : null,
             'monitorHistory' => $history->latest('id')->simplePaginate(10, pageName: 'history_page')
                 ->withQueryString()->fragment('ai-monitor-history'),
             'monitorAnalysis' => $analysis,

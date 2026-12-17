@@ -88,6 +88,7 @@
                 </button>
             </form>
         </header>
+        @include('admin.analytics._visibility-brand')
 
         @if (! ($ai['configured'] ?? false) && auth('admin')->user()?->isSuperAdmin())
             <section class="rounded-lg border border-violet-200 bg-violet-50 p-6" data-ai-visibility-setup-entry>
@@ -129,7 +130,7 @@
                     ] as $card)
                         <article class="rounded-lg border border-gray-200 bg-white p-4 shadow-sm" data-ai-visibility-kpi="{{ $card['key'] }}">
                             <p class="text-xs font-medium text-gray-500">{{ __('admin.growth_center.ai_visibility.kpi.'.$card['label']) }}</p>
-                            <p class="mt-2 font-mono text-2xl font-semibold tabular-nums {{ $card['tone'] }}">{{ number_format((float) ($kpis[$card['key']] ?? 0), 1) }}{{ $card['key'] === 'sentiment_score' ? '' : '%' }}</p>
+                            <p class="mt-2 font-mono text-2xl font-semibold tabular-nums {{ $card['tone'] }}">@if (!isset($kpis[$card['key']]) && $card['key'] !== 'sentiment_score') -- @else {{ number_format((float) ($kpis[$card['key']] ?? 0), 1) }}{{ $card['key'] === 'sentiment_score' ? '' : '%' }} @endif</p>
                             @if ($card['spark'])
                                 <svg viewBox="0 0 120 28" class="ai-spark mt-2 h-7 w-full" data-ai-visibility-spark="{{ $card['spark'] }}" data-stroke="{{ $card['stroke'] }}" aria-hidden="true"></svg>
                             @endif
@@ -171,7 +172,7 @@
                     <h3 class="text-lg font-semibold text-gray-950">{{ __('admin.growth_center.ai_visibility.keyword_title') }}</h3>
                     <p class="mt-1 text-sm text-gray-500">{{ __('admin.growth_center.ai_visibility.keyword_desc') }}</p>
                     <div class="mt-4 overflow-x-auto"><table class="min-w-full divide-y divide-gray-200 text-sm"><thead class="bg-gray-50"><tr><th class="px-5 py-3 text-left">{{ __('admin.growth_center.ai_visibility.table.keyword') }}</th><th class="px-5 py-3 text-right">{{ __('admin.growth_center.ai_visibility.table.samples') }}</th><th class="px-5 py-3 text-right">{{ __('admin.growth_center.ai_visibility.table.visibility') }}</th><th class="px-5 py-3 text-right">{{ __('admin.growth_center.ai_visibility.table.top3') }}</th></tr></thead><tbody class="divide-y divide-gray-100">
-                        @forelse (($ai['keywords'] ?? []) as $row)<tr><td class="px-5 py-3 font-medium text-gray-900"><a href="{{ request()->fullUrlWithQuery(['ai_preset' => 'custom', 'ai_keyword' => $row['keyword']]) }}" class="underline-offset-4 hover:text-violet-700 hover:underline">{{ $row['keyword'] }}</a></td><td class="px-5 py-3 text-right font-mono tabular-nums">{{ $row['samples'] }}</td><td class="px-5 py-3 text-right font-mono tabular-nums">{{ number_format($row['brand_visibility'], 1) }}%</td><td class="px-5 py-3 text-right font-mono tabular-nums">{{ number_format($row['top3_rate'], 1) }}%</td></tr>@empty<tr><td colspan="4" class="px-5 py-8 text-center text-gray-500">{{ __('admin.growth_center.ai_visibility.no_keywords') }}</td></tr>@endforelse
+                        @forelse (($ai['keywords'] ?? []) as $row)<tr><td class="px-5 py-3 font-medium text-gray-900"><a href="{{ request()->fullUrlWithQuery(['ai_preset' => 'custom', 'ai_keyword' => $row['keyword']]) }}" class="underline-offset-4 hover:text-violet-700 hover:underline">{{ $row['keyword'] }}</a></td><td class="px-5 py-3 text-right font-mono tabular-nums">{{ $row['samples'] }}</td><td class="px-5 py-3 text-right font-mono tabular-nums">{{ isset($row['brand_visibility']) ? number_format($row['brand_visibility'], 1).'%' : '--' }}</td><td class="px-5 py-3 text-right font-mono tabular-nums">{{ isset($row['top3_rate']) ? number_format($row['top3_rate'], 1).'%' : '--' }}</td></tr>@empty<tr><td colspan="4" class="px-5 py-8 text-center text-gray-500">{{ __('admin.growth_center.ai_visibility.no_keywords') }}</td></tr>@endforelse
                     </tbody></table></div>
                 </section>
 
