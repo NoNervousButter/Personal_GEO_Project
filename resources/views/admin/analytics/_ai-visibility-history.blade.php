@@ -73,12 +73,33 @@
         </article>
     @endif
     <div class="mt-3 overflow-x-auto">
+        @if ($assignmentTargets->isNotEmpty())
+            <form id="assign-history" class="mb-3 flex flex-wrap items-center gap-3 text-sm" method="post" action="{{ route('admin.analytics.ai-visibility.assign-project') }}"
+                onsubmit="const n=document.querySelectorAll('[form=assign-history]:checked').length; if(!n){alert('请先勾选未归属记录');return false} if(!confirm('确认将 '+n+' 条未归属记录分配给「'+this.elements.target.selectedOptions[0].text+'」？'))return false;this.elements.confirmed.value='1'">
+                @csrf
+                <input type="hidden" name="confirmed">
+                <select required name="target" aria-label="目标项目" class="max-w-full rounded-lg border-gray-300">
+                    <option value="">选择目标项目</option>
+                    @foreach ($assignmentTargets as $target)
+                        <option value="{{ $target->id }}">{{ $target->name }}</option>
+                    @endforeach
+                </select>
+                <button class="font-semibold text-violet-700">分配勾选的未归属记录</button>
+            </form>
+        @endif
         <table class="w-full text-left text-sm">
             <thead class="text-gray-600"><tr><th scope="col" class="py-2 pe-4">Prompt</th><th scope="col" class="pe-4">{{ __('ai_monitor.model') }}</th><th scope="col" class="pe-4">{{ __('ai_monitor.capture_status') }}</th><th scope="col">{{ __('ai_monitor.time') }}</th></tr></thead>
             <tbody class="divide-y divide-gray-100">
                 @forelse ($monitorHistory as $record)
                     <tr>
-                        <td class="py-2 pe-4"><a class="font-medium text-violet-700 underline" href="{{ request()->fullUrlWithQuery(['ai_run' => $record->id]) }}#ai-monitor-answer">{{ $record->keyword }}</a></td>
+                        <td class="py-2 pe-4">
+                            @if ($record->project_id === null)
+                                @if ($assignmentTargets->isNotEmpty() && in_array($record->status,['completed','failed'],true))
+                                    <input type="checkbox" form="assign-history" name="runs[]" value="{{ $record->id }}" aria-label="选择记录 {{ $record->id }}">
+                                @endif
+                                <small class="text-amber-700">未归属</small>
+                            @endif
+                            <a class="font-medium text-violet-700 underline" href="{{ request()->fullUrlWithQuery(['ai_run' => $record->id]) }}#ai-monitor-answer">{{ $record->keyword }}</a></td>
                         <td class="pe-4">
                             {{ $record->model_id ?: __('admin.analytics.ai_visibility.providers.'.$record->provider_type) }}
                             @if ($record->provider_type === \App\Models\AiVisibilityRun::PROVIDER_DOUBAO_ARK_RESPONSES)

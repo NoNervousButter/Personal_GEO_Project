@@ -139,6 +139,34 @@ class AiVisibilityAnalyticsController extends Controller
         return back()->with('message', '已更新监测对象，历史数据按最新设置计算');
     }
 
+    public function assignProject(Request $request, ProjectContextResolver $resolver): RedirectResponse
+    {
+        $data = $request->validate(['target' => 'required|integer', 'runs' => 'required|array|min:1|max:100', 'runs.*' => 'required|integer|distinct', 'confirmed' => 'accepted']);
+        $admin = $request->user('admin');
+        abort_if($admin->usesAssignedProjectScope(), 403);
+        DB::transaction(function () use ($data, $admin, $resolver) {
+            $target = Project::query()->active()->lockForUpdate()->findOrFail($data['target']);
+            abort_unless($resolver->canManageProject($admin, $target), 403);
+            $runs = AiVisibilityRun::query()->whereKey($data['runs'])->whereNull('project_id')
+                ->whereIn('provider_type', AiVisibilityRun::SAMPLE_PROVIDERS)
+                ->whereIn('status', [AiVisibilityRun::STATUS_COMPLETED, AiVisibilityRun::STATUS_FAILED])
+                ->orderBy('id')->lockForUpdate()->get();
+            if ($runs->count() !== count($data['runs'])) {
+                throw ValidationException::withMessages(['runs' => '记录状态已变化，本批未分配，请刷新后重选。']);
+            }
+            $topics = AiVisibilityTopic::where('project_id', $target->id)->pluck('id');
+            foreach ($runs as $run) {
+                $run->project_id = $target->id;
+                if (! $topics->contains($run->ai_visibility_topic_id)) {
+                    $run->ai_visibility_topic_id = null;
+                }
+                $run->save();
+            }
+        });
+
+        return back()->with('message', '已分配 '.count($data['runs']).' 条采集记录');
+    }
+
     public function assignTopic(Request $request): RedirectResponse
     {
         $payload = $request->validate([
@@ -203,7 +231,7 @@ class AiVisibilityAnalyticsController extends Controller
         $historyMethod = $request->query('ai_search_method');
         $configuredSearchMethod = $admin->isSuperAdmin() ? $this->configuration->configuredArkSearchMethod() : null;
         $history = AiVisibilityRun::query()
-            ->select(['id', 'keyword', 'provider_type', 'model_id', 'search_method', 'status', 'created_at'])
+            ->select(['id', 'project_id', 'keyword', 'provider_type', 'model_id', 'search_method', 'status', 'created_at'])
             ->whereIn('provider_type', AiVisibilityRun::SAMPLE_PROVIDERS)
             ->whereBetween('created_at', [$filter->start(), $filter->end()])
             ->when($filter->keyword !== '', fn ($query) => $query->where('keyword', $filter->keyword))
@@ -242,6 +270,7 @@ class AiVisibilityAnalyticsController extends Controller
             'selectedRun' => $selectedRun,
             'brandProject' => $projectScope->selectedProject,
             'canEditBrand' => $projectScope->selectedProject && app(ProjectContextResolver::class)->canManageProject($admin, $projectScope->selectedProject),
+            'assignmentTargets' => $admin->usesAssignedProjectScope() || $projectScope->selectedProject ? collect() : $projectScope->availableProjects->filter(fn ($project) => app(ProjectContextResolver::class)->canManageProject($admin, $project)),
             'evidence' => $selectedRun ? app(AiVisibilityAnalyticsService::class)->evidence($selectedRun) : null,
             'monitorHistory' => $history->latest('id')->simplePaginate(10, pageName: 'history_page')
                 ->withQueryString()->fragment('ai-monitor-history'),

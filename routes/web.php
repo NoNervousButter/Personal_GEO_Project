@@ -257,6 +257,7 @@ Route::prefix($adminPrefix)->name('admin.')->middleware(['admin.locale'])->group
             Route::get('traffic', TrafficAnalyticsController::class)->name('traffic');
             Route::post('ai-visibility/refresh-terms', [AiVisibilityAnalyticsController::class, 'refreshTerms'])->middleware(['admin.super', 'throttle:admin-sensitive'])->name('ai-visibility.refresh-terms');
             Route::post('ai-visibility/brand/{project}', [AiVisibilityAnalyticsController::class, 'saveBrand'])->middleware('admin.permission:projects.manage')->name('ai-visibility.brand');
+            Route::post('ai-visibility/assign-project', [AiVisibilityAnalyticsController::class, 'assignProject'])->middleware('admin.permission:projects.manage')->name('ai-visibility.assign-project');
             Route::get('ai-visibility', AiVisibilityAnalyticsController::class)->name('ai-visibility');
             Route::post('ai-visibility/collect', [AiVisibilityAnalyticsController::class, 'collect'])
                 ->middleware(['admin.super', 'throttle:admin-sensitive'])
