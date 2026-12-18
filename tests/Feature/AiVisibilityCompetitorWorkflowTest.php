@@ -14,12 +14,16 @@ use App\Models\AiVisibilityRun;
 use App\Models\AiVisibilitySource;
 use App\Models\Keyword;
 use App\Models\KeywordLibrary;
+use App\Models\Project;
+use App\Models\ProjectMember;
 use App\Models\SiteSetting;
 use App\Services\Admin\Analytics\AiVisibilityAnalyticsService;
 use App\Services\Admin\Analytics\AiVisibilityCompetitorDetectionService;
 use App\Services\Admin\Analytics\AiVisibilityCompetitorReportService;
+use App\Services\Admin\ProjectService;
 use App\Services\GeoFlow\AiVisibility\AiVisibilityCollectionService;
 use App\Support\GeoFlow\ApiKeyCrypto;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
@@ -42,6 +46,117 @@ final class AiVisibilityCompetitorWorkflowTest extends TestCase
         $this->assertSame(3, $report['competitors'][0]['mentions']);
         $this->assertSame(1, $report['competitors'][0]['samples_mentioned']);
         $this->assertSame(100.0, $report['competitors'][0]['mention_rate']);
+    }
+
+    public function test_unassigned_competitors_keep_a_unique_name(): void
+    {
+        AiVisibilityCompetitor::query()->create(['name' => 'Acme']);
+
+        $this->expectException(UniqueConstraintViolationException::class);
+        AiVisibilityCompetitor::query()->create(['name' => 'Acme']);
+    }
+
+    public function test_project_competitors_are_saved_visible_and_independent_even_without_samples(): void
+    {
+        $this->withoutVite();
+        $this->model();
+        $admin = Admin::query()->sole();
+        $first = Project::query()->create(['name' => 'First customer', 'slug' => 'first-customer']);
+        $second = Project::query()->create(['name' => 'Second customer', 'slug' => 'second-customer']);
+        $firstPage = route('admin.analytics.ai-visibility', ['project_id' => $first->id]);
+        $firstStore = route('admin.analytics.ai-visibility.competitors.store', ['project_id' => $first->id]);
+        $secondStore = route('admin.analytics.ai-visibility.competitors.store', ['project_id' => $second->id]);
+
+        $this->actingAs($admin, 'admin')->from($firstPage)->post($firstStore, ['name' => 'Acme', 'aliases' => 'First Alias'])->assertRedirect($firstPage);
+        $this->post($secondStore, ['name' => 'Acme', 'aliases' => 'Second Alias'])->assertRedirect();
+        $this->post($firstStore, ['name' => 'Acme', 'aliases' => 'Updated Alias'])->assertRedirect();
+
+        $this->assertDatabaseHas('ai_visibility_competitors', ['project_id' => $first->id, 'name' => 'Acme', 'aliases' => '["Updated Alias"]', 'source' => 'manual']);
+        $this->assertDatabaseHas('ai_visibility_competitors', ['project_id' => $second->id, 'name' => 'Acme', 'aliases' => '["Second Alias"]']);
+        $this->assertDatabaseCount('ai_visibility_competitors', 2);
+        $response = $this->get($firstPage)->assertOk()->assertSeeText('Acme')->assertSeeText('Updated Alias')->assertDontSeeText('Second Alias')
+            ->assertSee($firstStore, false);
+        $report = $response->viewData('competitorReport');
+        $this->assertSame(0, $report['total_samples']);
+        $this->assertSame(0, $report['competitors'][0]['mentions']);
+        $this->assertSame(0.0, $report['competitors'][0]['mention_rate']);
+
+        $other = AiVisibilityCompetitor::query()->where('project_id', $second->id)->sole();
+        $this->delete(route('admin.analytics.ai-visibility.competitors.destroy', ['competitor' => $other->id, 'project_id' => $first->id]))->assertNotFound();
+        $this->assertModelExists($other);
+        $this->delete(route('admin.analytics.ai-visibility.competitors.destroy', ['competitor' => $other->id, 'project_id' => $second->id]))->assertRedirect();
+        $this->assertModelMissing($other);
+    }
+
+    public function test_project_report_and_all_projects_report_do_not_match_unrelated_answers(): void
+    {
+        $this->withoutVite();
+        $admin = Admin::query()->create(['username' => 'root', 'password' => 'secret', 'role' => 'super_admin', 'status' => 'active']);
+        $client = Admin::query()->create(['username' => 'client', 'password' => 'secret', 'role' => 'client', 'status' => 'active']);
+        $first = Project::query()->create(['name' => 'First customer', 'slug' => 'first-customer']);
+        $second = Project::query()->create(['name' => 'Second customer', 'slug' => 'second-customer']);
+        ProjectMember::query()->create(['project_id' => $first->id, 'admin_id' => $client->id]);
+        $primary = app(ProjectService::class)->ensureDefaultProject();
+        AiVisibilityCompetitor::query()->create(['project_id' => $first->id, 'name' => 'Acme', 'aliases' => ['Alpha']]);
+        AiVisibilityCompetitor::query()->create(['project_id' => $second->id, 'name' => 'OtherCo']);
+        AiVisibilityCompetitor::query()->create(['name' => 'LegacyCo']);
+        $this->sample('Alpha and OtherCo and LegacyCo.')->update(['project_id' => $first->id]);
+        $this->sample('Acme and OtherCo and LegacyCo.')->update(['project_id' => $second->id]);
+        $this->sample('LegacyCo and Acme.')->update(['project_id' => $primary->id]);
+        $this->sample('LegacyCo.');
+
+        $report = $this->actingAs($admin, 'admin')->get(route('admin.analytics.ai-visibility', ['project_id' => $first->id]))->assertOk()->viewData('competitorReport');
+        $this->assertSame(1, $report['total_samples']);
+        $this->assertSame(['Acme'], array_column($report['competitors'], 'name'));
+        $this->assertSame(1, $report['competitors'][0]['mentions']);
+        $this->assertSame(100.0, $report['competitors'][0]['mention_rate']);
+
+        $report = $this->get(route('admin.analytics.ai-visibility', ['project_id' => 'all']))->assertOk()->viewData('competitorReport');
+        $this->assertSame(4, $report['total_samples']);
+        $rows = collect($report['competitors'])->keyBy('name');
+        $this->assertSame(1, $rows['Acme']['mentions']);
+        $this->assertSame(1, $rows['Acme']['total_samples']);
+        $this->assertSame(100.0, $rows['Acme']['mention_rate']);
+        $this->assertSame(1, $rows['OtherCo']['mentions']);
+        $this->assertSame(2, $rows['LegacyCo']['mentions']);
+
+        $report = $this->get(route('admin.analytics.ai-visibility', ['project_id' => $primary->id]))->assertOk()->viewData('competitorReport');
+        $this->assertSame(1, $report['total_samples']);
+        $this->assertSame(['LegacyCo'], array_column($report['competitors'], 'name'));
+        $this->assertSame(1, $report['competitors'][0]['mentions']);
+
+        $report = $this->actingAs($client, 'admin')->get(route('admin.analytics.ai-visibility'))->assertOk()->viewData('competitorReport');
+        $this->assertSame(['Acme'], array_column($report['competitors'], 'name'));
+        $this->assertSame(1, $report['total_samples']);
+    }
+
+    public function test_project_detection_dispatch_and_persistence_use_the_source_project(): void
+    {
+        Queue::fake([DetectAiVisibilityCompetitorsJob::class]);
+        Http::preventStrayRequests();
+        MarkdownContentWriterAgent::fake(['[{"name":"Acme"},{"name":"Known Alias"},{"name":"Own Brand"}]'])->preventStrayPrompts();
+        $this->model();
+        $admin = Admin::query()->sole();
+        $first = Project::query()->create(['name' => 'First customer', 'slug' => 'first-customer']);
+        $first->forceFill(['visibility_brand' => ['name' => 'Own Brand', 'aliases' => [], 'domains' => []]])->save();
+        $second = Project::query()->create(['name' => 'Second customer', 'slug' => 'second-customer']);
+        AiVisibilityCompetitor::query()->create(['project_id' => $second->id, 'name' => 'Acme']);
+        $known = AiVisibilityCompetitor::query()->create(['project_id' => $first->id, 'name' => 'Known', 'aliases' => ['Known Alias'], 'source' => 'manual', 'is_active' => false]);
+        $source = $this->sample('Acme and Known Alias and Own Brand.');
+        $source->update(['project_id' => $first->id]);
+        $this->sample('Acme.')->update(['project_id' => $second->id]);
+        $this->sample('Global.');
+
+        $this->actingAs($admin, 'admin')->post(route('admin.analytics.ai-visibility.competitors.detect', ['project_id' => $first->id]))->assertRedirect();
+        Queue::assertPushed(DetectAiVisibilityCompetitorsJob::class, 1);
+        Queue::assertPushed(DetectAiVisibilityCompetitorsJob::class, fn ($job) => $job->runId === $source->id);
+
+        app(AiVisibilityCompetitorDetectionService::class)->detectRun($source->id);
+        $this->assertDatabaseHas('ai_visibility_competitors', ['project_id' => $first->id, 'name' => 'Acme', 'source' => 'auto']);
+        $this->assertDatabaseHas('ai_visibility_competitors', ['project_id' => $second->id, 'name' => 'Acme']);
+        $this->assertDatabaseCount('ai_visibility_competitors', 3);
+        $this->assertFalse($known->fresh()->is_active);
+        $this->assertDatabaseHas('ai_visibility_runs', ['parent_run_id' => $source->id, 'project_id' => $first->id, 'provider_type' => AiVisibilityRun::PROVIDER_COMPETITOR_DETECTION]);
     }
 
     public function test_detection_uses_configured_model_and_preserves_manual_competitor(): void

@@ -224,7 +224,7 @@ class AiVisibilityAnalyticsController extends Controller
         $topicsQuery = AiVisibilityTopic::query()->orderBy('name');
         $scopedQuery->applyAiVisibilityScope($topicsQuery, $projectScope, 'ai_visibility_topics');
 
-        $competitorsQuery = AiVisibilityCompetitor::query()->select('id', 'name', 'aliases', 'is_active', 'source');
+        $competitorsQuery = AiVisibilityCompetitor::query()->select('id', 'project_id', 'name', 'aliases', 'is_active', 'source');
         $scopedQuery->applyAiVisibilityScope($competitorsQuery, $projectScope, 'ai_visibility_competitors');
 
         $selectedRun = $this->selectedRun((int) $request->query('ai_run', 0), $projectScope, $scopedQuery);
@@ -282,8 +282,8 @@ class AiVisibilityAnalyticsController extends Controller
             'monitorSearchMethod' => $configuredSearchMethod ?? AiVisibilityConfigurationResolver::ARK_WEB_SEARCH,
             'aiVisibilityOverview' => $this->analytics->overview($filter),
             'keywordLibraries' => $admin->isClient() ? collect() : $this->keywordLibraries($projectScope, $scopedQuery, $configuredSearchMethod),
-            'competitorReport' => Schema::hasTable('ai_visibility_competitors') && $projectScope->isUnrestrictedAll
-                ? $this->competitorReport->stats(30)
+            'competitorReport' => Schema::hasTable('ai_visibility_competitors')
+                ? $this->competitorReport->stats(30, $projectScope)
                 : null,
             'competitors' => Schema::hasTable('ai_visibility_competitors')
                 ? $competitorsQuery->lazyById(200)->collect()
@@ -357,6 +357,9 @@ class AiVisibilityAnalyticsController extends Controller
 
     public function storeCompetitor(Request $request): RedirectResponse
     {
+        $scope = app(ProjectContextResolver::class)->resolveScope($request->user('admin'), $request);
+        abort_unless($scope->isUnrestrictedAll || $scope->selectedProject, 403);
+
         $data = $request->validate([
             'name' => ['required', 'string', 'max:120'],
             'aliases' => ['nullable', 'string', 'max:500'],
@@ -370,7 +373,7 @@ class AiVisibilityAnalyticsController extends Controller
             ->all();
 
         AiVisibilityCompetitor::query()->updateOrCreate(
-            ['name' => Str::limit(trim($data['name']), 120, '')],
+            ['project_id' => $scope->selectedProjectId(), 'name' => Str::limit(trim($data['name']), 120, '')],
             ['aliases' => $aliases, 'is_active' => true, 'source' => 'manual'],
         );
 
@@ -379,7 +382,10 @@ class AiVisibilityAnalyticsController extends Controller
 
     public function destroyCompetitor(Request $request, int $competitor): RedirectResponse
     {
-        AiVisibilityCompetitor::query()->whereKey($competitor)->delete();
+        $scope = app(ProjectContextResolver::class)->resolveScope($request->user('admin'), $request);
+        $query = AiVisibilityCompetitor::query()->whereKey($competitor);
+        app(ProjectScopedQueryService::class)->applyAiVisibilityScope($query, $scope, 'ai_visibility_competitors');
+        abort_unless($query->delete() > 0, 404);
 
         return back()->with('message', __('admin.analytics.ai_visibility.competitors.deleted'));
     }
@@ -387,9 +393,10 @@ class AiVisibilityAnalyticsController extends Controller
     /**
      * 派发后台队列,用 AI 从最近的采样回答中自动识别竞品品牌。
      */
-    public function detectCompetitors(AiVisibilityCompetitorDetectionService $detection): RedirectResponse
+    public function detectCompetitors(Request $request, AiVisibilityCompetitorDetectionService $detection): RedirectResponse
     {
-        foreach ($detection->pendingRunIds(12) as $runId) {
+        $scope = app(ProjectContextResolver::class)->resolveScope($request->user('admin'), $request);
+        foreach ($detection->pendingRunIds(12, $scope) as $runId) {
             DetectAiVisibilityCompetitorsJob::dispatch($runId);
         }
 

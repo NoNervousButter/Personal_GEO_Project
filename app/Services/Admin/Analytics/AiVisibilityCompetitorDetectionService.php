@@ -2,11 +2,14 @@
 
 namespace App\Services\Admin\Analytics;
 
+use App\Data\Admin\ProjectScope;
 use App\Data\Ai\SystemAiIdentity;
 use App\Models\AiModel;
 use App\Models\AiVisibilityCompetitor;
 use App\Models\AiVisibilityCompetitorDetection;
 use App\Models\AiVisibilityRun;
+use App\Models\Project;
+use App\Services\Admin\ProjectScopedQueryService;
 use App\Services\GeoFlow\AiVisibility\AiVisibilityCompetitorParser;
 use App\Services\GeoFlow\AiVisibility\AiVisibilityConfigurationResolver;
 use App\Services\GeoFlow\AiVisibility\AiVisibilityService;
@@ -23,14 +26,18 @@ class AiVisibilityCompetitorDetectionService
     ) {}
 
     /** @return list<int> */
-    public function pendingRunIds(int $limit = 8): array
+    public function pendingRunIds(int $limit = 8, ?ProjectScope $scope = null): array
     {
-        return AiVisibilityRun::query()
+        $query = AiVisibilityRun::query()
             ->where('status', AiVisibilityRun::STATUS_COMPLETED)
             ->whereIn('provider_type', AiVisibilityRun::SAMPLE_PROVIDERS)
             ->where('answer_text', '!=', '')
-            ->whereDoesntHave('competitorDetection')
-            ->latest('id')->limit(max(1, min(20, $limit)))->pluck('id')->all();
+            ->whereDoesntHave('competitorDetection');
+        if ($scope !== null) {
+            app(ProjectScopedQueryService::class)->applyAiVisibilityScope($query, $scope, 'ai_visibility_runs');
+        }
+
+        return $query->latest('id')->limit(max(1, min(20, $limit)))->pluck('id')->all();
     }
 
     /** @return array{processed:int,discovered:list<string>} */
@@ -57,7 +64,7 @@ class AiVisibilityCompetitorDetectionService
             if (AiVisibilityCompetitorDetection::query()->where('run_id', $runId)->exists()) {
                 return [];
             }
-            $source = AiVisibilityRun::query()->select('id', 'keyword', 'answer_text')
+            $source = AiVisibilityRun::query()->select('id', 'project_id', 'keyword', 'answer_text')
                 ->whereKey($runId)->where('status', AiVisibilityRun::STATUS_COMPLETED)
                 ->whereIn('provider_type', AiVisibilityRun::SAMPLE_PROVIDERS)
                 ->where('answer_text', '!=', '')->first();
@@ -75,7 +82,13 @@ class AiVisibilityCompetitorDetectionService
             if ($execution?->status === AiVisibilityRun::STATUS_RUNNING) {
                 throw new RuntimeException('ai_competitor_detection_outcome_unknown');
             }
-            $ownBrands = collect([config('geoflow.site_name'), config('geoflow.site_full_name')])
+            $project = $source->project_id !== null ? Project::query()->find($source->project_id) : null;
+            $brand = $project?->visibility_brand;
+            $brandNames = $brand ? [$brand['name'], ...($brand['aliases'] ?? [])] : [];
+            if ($source->project_id === null || $project?->bindsPrimarySite()) {
+                $brandNames = array_merge($brandNames, [config('geoflow.site_name'), config('geoflow.site_full_name')]);
+            }
+            $ownBrands = collect($brandNames)
                 ->map(static fn ($name): string => trim((string) $name))->filter()->unique()->values()->all();
             if ($execution?->status !== AiVisibilityRun::STATUS_COMPLETED) {
                 $identity = SystemAiIdentity::forVisibilityCollection();
@@ -96,15 +109,16 @@ class AiVisibilityCompetitorDetectionService
                     && mb_stripos((string) $source->answer_text, $name) !== false));
 
             return DB::transaction(function () use ($runId, $names): array {
+                $run = AiVisibilityRun::query()->whereKey($runId)->lockForUpdate()->firstOrFail();
                 $knownTerms = [];
-                foreach (AiVisibilityCompetitor::query()->select('id', 'name', 'aliases')->lazyById(200) as $competitor) {
+                foreach (AiVisibilityCompetitor::query()->where('project_id', $run->project_id)->select('id', 'name', 'aliases')->lazyById(200) as $competitor) {
                     foreach ($competitor->matchTerms() as $term) {
                         $knownTerms[mb_strtolower($term)] = true;
                     }
                 }
                 foreach ($names as $name) {
                     if (! isset($knownTerms[mb_strtolower($name)])) {
-                        AiVisibilityCompetitor::query()->firstOrCreate(['name' => $name], ['aliases' => [], 'is_active' => true, 'source' => 'auto']);
+                        AiVisibilityCompetitor::query()->firstOrCreate(['project_id' => $run->project_id, 'name' => $name], ['aliases' => [], 'is_active' => true, 'source' => 'auto']);
                         $knownTerms[mb_strtolower($name)] = true;
                     }
                 }

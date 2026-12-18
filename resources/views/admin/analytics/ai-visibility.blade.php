@@ -96,11 +96,13 @@
                 <p class="mt-2 max-w-3xl text-sm leading-6 text-violet-800">{{ __('admin.growth_center.ai_visibility.setup_entry_desc') }}</p>
                 <a href="{{ route('admin.ai-source-providers.index') }}" class="mt-4 inline-flex min-h-10 items-center rounded-md bg-violet-600 px-4 text-sm font-semibold text-white hover:bg-violet-700">{{ __('admin.growth_center.ai_visibility.setup_entry_action') }}</a>
             </section>
+            @include('admin.analytics._ai-visibility-competitors')
         @elseif (! ($ai['ready'] ?? false))
             <section class="rounded-lg border border-gray-200 bg-white p-10 text-center shadow-sm">
                 <h2 class="text-lg font-semibold text-gray-900">{{ __('admin.growth_center.ai_visibility.not_ready_title') }}</h2>
                 <p class="mt-2 text-sm text-gray-500">{{ __('admin.growth_center.ai_visibility.not_ready_desc') }}</p>
             </section>
+            @include('admin.analytics._ai-visibility-competitors')
         @else
 
         <div class="grid grid-cols-1 gap-5 xl:grid-cols-12">
@@ -119,6 +121,7 @@
                         <p class="mx-auto mt-2 max-w-xl text-sm leading-6 text-gray-600">{{ __('admin.growth_center.ai_visibility.empty_desc') }}</p>
                         <a href="{{ $sourceConfigRoute }}" class="mt-5 inline-flex min-h-10 items-center rounded-md bg-violet-600 px-4 text-sm font-semibold text-white hover:bg-violet-700"><i data-lucide="settings-2" class="mr-2 h-4 w-4"></i>{{ __('admin.growth_center.ai_visibility.configure_action') }}</a>
                     </div>
+                    @include('admin.analytics._ai-visibility-competitors')
                 @else
 
                 <div class="grid grid-cols-2 gap-4 lg:grid-cols-4">

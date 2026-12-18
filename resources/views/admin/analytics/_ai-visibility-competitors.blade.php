@@ -1,6 +1,8 @@
 @php
     $aiVisibilityCompetitorReport = $competitorReport ?? null;
     $aiVisibilityCompetitors = $competitors ?? collect();
+    $competitorProjectParams = ['project_id' => $projectScope->queryParamValue()];
+    $competitorProjects = $projectScope->availableProjects->keyBy('id');
 @endphp
 
 <section class="mt-6 rounded-lg border border-gray-200 bg-white p-5 shadow-sm">
@@ -10,7 +12,7 @@
             <p class="mt-1 text-sm text-gray-500">{{ __('admin.analytics.ai_visibility.competitors.panel_desc') }}</p>
         </div>
         @if (auth('admin')->user()?->isSuperAdmin())
-        <form method="POST" action="{{ route('admin.analytics.ai-visibility.competitors.detect') }}" class="shrink-0">
+        <form method="POST" action="{{ route('admin.analytics.ai-visibility.competitors.detect', $competitorProjectParams) }}" class="shrink-0">
             @csrf
             <button type="submit" class="inline-flex min-h-9 items-center rounded-md border border-violet-300 bg-white px-3 text-xs font-semibold text-violet-700 hover:bg-violet-50">
                 <i data-lucide="sparkles" class="mr-1.5 h-3.5 w-3.5"></i>{{ __('admin.analytics.ai_visibility.detect_button') }}
@@ -21,11 +23,12 @@
 
     @if ($aiVisibilityCompetitorReport === null)
         <p class="mt-4 rounded-md bg-gray-50 px-4 py-3 text-sm text-gray-600">{{ __('admin.analytics.ai_visibility.competitors.no_data') }}</p>
-    @elseif (($aiVisibilityCompetitorReport['total_samples'] ?? 0) === 0)
-        <p class="mt-4 rounded-md bg-gray-50 px-4 py-3 text-sm text-gray-600">{{ __('admin.analytics.ai_visibility.competitors.no_data') }}</p>
     @elseif (($aiVisibilityCompetitorReport['competitors'] ?? []) === [])
         <p class="mt-4 rounded-md bg-gray-50 px-4 py-3 text-sm text-gray-600">{{ __('admin.analytics.ai_visibility.competitors.no_competitors') }}</p>
     @else
+        @if ($aiVisibilityCompetitorReport['total_samples'] === 0)
+            <p class="mt-4 rounded-md bg-gray-50 px-4 py-3 text-sm text-gray-600">{{ __('admin.analytics.ai_visibility.competitors.no_data') }}</p>
+        @endif
         <div class="mt-4 overflow-x-auto">
             <table class="min-w-full divide-y divide-gray-200 text-sm">
                 <thead class="bg-gray-50">
@@ -41,6 +44,9 @@
                         <tr class="hover:bg-gray-50">
                             <td class="px-4 py-2.5">
                                 <span class="font-medium text-gray-900">{{ $row['name'] }}</span>
+                                @if (! $projectScope->selectedProject)
+                                    <span class="ml-1 text-xs text-gray-400">{{ $competitorProjects->get($row['project_id'])?->name ?? __('admin.analytics.ai_visibility.competitors.unassigned_project') }}</span>
+                                @endif
                                 @if (! empty($row['aliases']))
                                     <span class="ml-1 text-xs text-gray-400">{{ implode(' / ', $row['aliases']) }}</span>
                                 @endif
@@ -51,7 +57,7 @@
                                     <div class="hidden h-1.5 w-16 overflow-hidden rounded-full bg-gray-100 sm:block" role="presentation">
                                         <div class="h-full rounded-full {{ $row['mention_rate'] >= 66 ? 'bg-rose-500' : ($row['mention_rate'] >= 33 ? 'bg-amber-500' : 'bg-emerald-500') }}" style="width: {{ min(100, $row['mention_rate']) }}%"></div>
                                     </div>
-                                    <span class="font-mono text-xs tabular-nums text-gray-600">{{ $row['samples_mentioned'] }}/{{ $aiVisibilityCompetitorReport['total_samples'] }}（{{ $row['mention_rate'] }}%）</span>
+                                    <span class="font-mono text-xs tabular-nums text-gray-600">{{ $row['samples_mentioned'] }}/{{ $row['total_samples'] }}（{{ $row['mention_rate'] }}%）</span>
                                 </div>
                             </td>
                             <td class="max-w-md px-4 py-2.5 text-xs text-gray-600">
@@ -73,7 +79,7 @@
     <details class="mt-4 rounded-md border border-gray-200">
         <summary class="gf-disclosure flex min-h-10 cursor-pointer items-center px-4 text-sm font-semibold text-gray-700">{{ __('admin.analytics.ai_visibility.competitors.manage_toggle') }}</summary>
         <div class="border-t border-gray-100 p-4">
-            <form method="POST" action="{{ route('admin.analytics.ai-visibility.competitors.store') }}" class="grid grid-cols-1 items-end gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_auto]">
+            <form method="POST" action="{{ route('admin.analytics.ai-visibility.competitors.store', $competitorProjectParams) }}" class="grid grid-cols-1 items-end gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_auto]">
                 @csrf
                 <div>
                     <label for="ai-competitor-name" class="mb-1 block text-sm font-medium text-gray-700">{{ __('admin.analytics.ai_visibility.competitors.name') }}</label>
@@ -93,10 +99,13 @@
                     @foreach ($aiVisibilityCompetitors as $competitor)
                         <span class="inline-flex items-center gap-1 rounded-full border border-gray-200 bg-gray-50 px-3 py-1 text-sm text-gray-700">
                             {{ $competitor->name }}
+                            @if (! $projectScope->selectedProject)
+                                <span class="text-xs text-gray-500">{{ $competitorProjects->get($competitor->project_id)?->name ?? __('admin.analytics.ai_visibility.competitors.unassigned_project') }}</span>
+                            @endif
                             @if ($competitor->source === 'auto')
                                 <span class="rounded-full bg-violet-100 px-1.5 text-[10px] font-semibold text-violet-700">AI</span>
                             @endif
-                            <form method="POST" action="{{ route('admin.analytics.ai-visibility.competitors.destroy', $competitor->id) }}" class="inline">
+                            <form method="POST" action="{{ route('admin.analytics.ai-visibility.competitors.destroy', ['competitor' => $competitor->id] + $competitorProjectParams) }}" class="inline">
                                 @csrf
                                 @method('DELETE')
                                 <button type="submit" class="text-gray-400 transition hover:text-red-600" aria-label="{{ __('admin.analytics.ai_visibility.competitors.delete') }} {{ $competitor->name }}">&times;</button>

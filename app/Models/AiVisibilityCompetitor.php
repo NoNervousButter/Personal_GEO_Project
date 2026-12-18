@@ -7,6 +7,7 @@ use Illuminate\Database\Eloquent\Model;
 class AiVisibilityCompetitor extends Model
 {
     protected $fillable = [
+        'project_id',
         'name',
         'aliases',
         'is_active',
@@ -16,6 +17,7 @@ class AiVisibilityCompetitor extends Model
     protected function casts(): array
     {
         return [
+            'project_id' => 'integer',
             'aliases' => 'array',
             'is_active' => 'boolean',
         ];
